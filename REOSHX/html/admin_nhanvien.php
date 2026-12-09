@@ -14,39 +14,13 @@ $success     = '';
 $openAddForm = false;
 $detailStaff = null;
 
-// Đảm bảo bảng nhanvien có đủ 3 cột nghiệp vụ: ChuyenMon, CaLam, TrangThai
-$extraCols = [
-    'ChuyenMon' => "ALTER TABLE nhanvien ADD COLUMN ChuyenMon VARCHAR(150) NOT NULL DEFAULT 'Chăm sóc tổng hợp'",
-    'CaLam'     => "ALTER TABLE nhanvien ADD COLUMN CaLam VARCHAR(50) NOT NULL DEFAULT 'Cả ngày'",
-    'TrangThai' => "ALTER TABLE nhanvien ADD COLUMN TrangThai VARCHAR(50) NOT NULL DEFAULT 'Đang làm'"
-];
-foreach ($extraCols as $colName => $alterSql) {
-    $chk = $conn->query("SHOW COLUMNS FROM nhanvien LIKE '{$colName}'");
-    if ($chk && $chk->rowCount() === 0) {
-        $conn->exec($alterSql);
-    }
-}
-
-// Tạo bảng lịch làm việc chi tiết nếu chưa tồn tại
-$conn->exec("
-    CREATE TABLE IF NOT EXISTS lichlamviec (
-        MaLichLam INT AUTO_INCREMENT PRIMARY KEY,
-        MaNhanVien INT NOT NULL,
-        NgayLam DATE NOT NULL,
-        CaLam VARCHAR(50) NOT NULL,
-        GhiChu VARCHAR(255) NULL
-    )
-");
-
-// 1. XỬ LÝ THÊM NHÂN VIÊN MỚI
+// 1. XỬ LÝ THÊM NHÂN VIÊN MỚI (Chỉ dùng đúng cột hiện có của taikhoan & nhanvien)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'add_staff') {
     $openAddForm = true;
     $hoTen       = trim($_POST['ho_ten'] ?? '');
     $email       = trim($_POST['email'] ?? '');
     $sdt         = trim($_POST['sdt'] ?? '');
     $matKhau     = $_POST['mat_khau'] ?? '';
-    $chuyenMon   = trim($_POST['chuyen_mon'] ?? 'Tắm & sấy');
-    $caLam       = trim($_POST['ca_lam'] ?? 'Sáng');
     $diaChi      = trim($_POST['dia_chi'] ?? '');
 
     if ($hoTen === '' || $email === '' || $sdt === '' || $matKhau === '') {
@@ -70,31 +44,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             $newMaTK = (int)$conn->lastInsertId();
 
             $diaChiVal = ($diaChi !== '') ? $diaChi : null;
-            $stmtNV = $conn->prepare("
-                INSERT INTO nhanvien (MaTaiKhoan, HoTen, DiaChi, ChuyenMon, CaLam, TrangThai)
-                VALUES (?, ?, ?, ?, ?, 'Đang làm')
-            ");
-            $stmtNV->execute([$newMaTK, $hoTen, $diaChiVal, $chuyenMon, $caLam]);
+            $stmtNV = $conn->prepare("INSERT INTO nhanvien (MaTaiKhoan, HoTen, DiaChi) VALUES (?, ?, ?)");
+            $stmtNV->execute([$newMaTK, $hoTen, $diaChiVal]);
 
-            $success     = 'Đã thêm nhân viên ' . htmlspecialchars($hoTen) . ' vào hệ thống thành công!';
+            $success     = 'Đã thêm nhân viên ' . htmlspecialchars($hoTen) . ' thành công!';
             $openAddForm = false;
         }
     }
 }
 
-// 2. XỬ LÝ CẬP NHẬT HỒ SƠ CHI TIẾT NHÂN VIÊN
+// 2. XỬ LÝ CẬP NHẬT THÔNG TIN NHÂN VIÊN
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'update_staff') {
-    $maNV      = (int)$_POST['ma_nhan_vien'];
-    $maTK      = (int)$_POST['ma_tai_khoan'];
-    $hoTen     = trim($_POST['ho_ten'] ?? '');
-    $sdt       = trim($_POST['sdt'] ?? '');
-    $diaChi    = trim($_POST['dia_chi'] ?? '');
-    $chuyenMon = trim($_POST['chuyen_mon'] ?? '');
-    $caLam     = trim($_POST['ca_lam'] ?? '');
-    $trangThai = trim($_POST['trang_thai'] ?? 'Đang làm');
+    $maNV   = (int)($_POST['ma_nhan_vien'] ?? 0);
+    $maTK   = (int)($_POST['ma_tai_khoan'] ?? 0);
+    $hoTen  = trim($_POST['ho_ten'] ?? '');
+    $sdt    = trim($_POST['sdt'] ?? '');
+    $diaChi = trim($_POST['dia_chi'] ?? '');
 
-    if ($hoTen === '' || $sdt === '' || $chuyenMon === '') {
-        $error = 'Họ tên, Số điện thoại và Chuyên môn không được để trống!';
+    if ($hoTen === '' || $sdt === '') {
+        $error = 'Họ tên và Số điện thoại không được để trống!';
     } elseif (!preg_match('/^[0-9]{9,11}$/', $sdt)) {
         $error = 'Số điện thoại phải gồm 9 đến 11 chữ số!';
     } else {
@@ -106,85 +74,44 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             $conn->prepare("UPDATE taikhoan SET SDT = ? WHERE MaTaiKhoan = ?")->execute([$sdt, $maTK]);
 
             $diaChiVal = ($diaChi !== '') ? $diaChi : null;
-            $stmtUpd = $conn->prepare("
-                UPDATE nhanvien
-                SET HoTen = ?, DiaChi = ?, ChuyenMon = ?, CaLam = ?, TrangThai = ?
-                WHERE MaNhanVien = ?
-            ");
-            $stmtUpd->execute([$hoTen, $diaChiVal, $chuyenMon, $caLam, $trangThai, $maNV]);
+            if ($maNV > 0) {
+                $stmtUpd = $conn->prepare("UPDATE nhanvien SET HoTen = ?, DiaChi = ? WHERE MaNhanVien = ?");
+                $stmtUpd->execute([$hoTen, $diaChiVal, $maNV]);
+            } else {
+                // Nếu tài khoản nhân viên tạo từ trang Quản lý tài khoản chưa có dòng bên bảng nhanvien thì tự tạo mới
+                $stmtIns = $conn->prepare("INSERT INTO nhanvien (MaTaiKhoan, HoTen, DiaChi) VALUES (?, ?, ?)");
+                $stmtIns->execute([$maTK, $hoTen, $diaChiVal]);
+            }
 
-            $success = 'Đã cập nhật hồ sơ nhân viên NV' . str_pad($maNV, 3, '0', STR_PAD_LEFT) . '!';
+            $success = 'Đã cập nhật thông tin nhân viên thành công!';
         }
     }
 }
 
-// 3. XỬ LÝ THIẾT LẬP LỊCH LÀM VIỆC
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'save_schedule') {
-    $maNV    = (int)($_POST['ma_nhan_vien'] ?? 0);
-    $ngayLam = trim($_POST['ngay_lam'] ?? '');
-    $caLam   = trim($_POST['ca_lam'] ?? '');
-    $ghiChu  = trim($_POST['ghi_chu'] ?? '');
-
-    if ($maNV <= 0 ||$ngayLam === '' || $caLam === '') {$error = 'Vui lòng chọn đầy đủ Nhân viên, Ngày làm và Ca làm!';
-    } else {
-        $ghiChuVal = ($ghiChu !== '') ?$ghiChu : null;
-        $stmtInsShift =$conn->prepare("
-            INSERT INTO lichlamviec (MaNhanVien, NgayLam, CaLam, GhiChu)
-            VALUES (?, ?, ?, ?)
-        ");
-        $stmtInsShift->execute([$maNV,$ngayLam, $caLam,$ghiChuVal]);
-        $success = 'Đã lưu lịch làm việc ngày ' . date('d/m/Y', strtotime($ngayLam)) . ' cho nhân viên NV' . str_pad($maNV, 3, '0', STR_PAD_LEFT) . '!';
-    }
-}
-
-// 4. XÓA CA LÀM ĐÃ THIẾT LẬP
-if (isset($_GET['xoa_ca'])) {$maLichLam = (int)$_GET['xoa_ca'];$conn->prepare("DELETE FROM lichlamviec WHERE MaLichLam = ?")->execute([$maLichLam]);$success = 'Đã xóa lịch phân ca!';
-}
-
-// 5. LẤY DANH SÁCH NHÂN VIÊN KÈM SỐ LỊCH HẸN ĐÃ NHẬN
-$stmtStaff =$conn->query("
-    SELECT nv.MaNhanVien, nv.MaTaiKhoan, nv.HoTen, nv.DiaChi,
-           nv.ChuyenMon, nv.CaLam, nv.TrangThai,
-           tk.Email, tk.SDT,
+// 3. LẤY TOÀN BỘ TÀI KHOẢN CÓ VAI TRÒ NHÂN VIÊN (Dùng LEFT JOIN để hiện cả tài khoản mới tạo)
+$stmtStaff = $conn->query("
+    SELECT tk.MaTaiKhoan, tk.Email, tk.SDT,
+           nv.MaNhanVien, nv.HoTen, nv.DiaChi,
            COUNT(CASE WHEN lh.TrangThai != 'Đã hủy' THEN lh.MaLichHen END) AS SoLichNhan
-    FROM nhanvien nv
-    JOIN taikhoan tk ON nv.MaTaiKhoan = tk.MaTaiKhoan
+    FROM taikhoan tk
+    LEFT JOIN nhanvien nv ON tk.MaTaiKhoan = nv.MaTaiKhoan
     LEFT JOIN lichhen lh ON nv.MaNhanVien = lh.MaNhanVien
-    GROUP BY nv.MaNhanVien, nv.MaTaiKhoan, nv.HoTen, nv.DiaChi,
-             nv.ChuyenMon, nv.CaLam, nv.TrangThai, tk.Email, tk.SDT
-    ORDER BY nv.MaNhanVien ASC
+    WHERE tk.VaiTro = 'Nhân viên'
+    GROUP BY tk.MaTaiKhoan, tk.Email, tk.SDT, nv.MaNhanVien, nv.HoTen, nv.DiaChi
+    ORDER BY tk.MaTaiKhoan ASC
 ");
-$dsNhanVien =$stmtStaff->fetchAll();
+$dsNhanVien = $stmtStaff->fetchAll(PDO::FETCH_ASSOC);
 
-// 6. NẾU BẤM "CHI TIẾT" -> TẢI HỒ SƠ NHÂN VIÊN ĐÓ
-$staffShifts = [];
-if (isset($_GET['chitiet'])) {
-    $maNVDetail = (int)$_GET['chitiet'];
-    foreach ($dsNhanVien as$item) {
-        if ((int)$item['MaNhanVien'] ===$maNVDetail) {
-            $detailStaff =$item;
+// 4. NẾU BẤM "CHI TIẾT / SỬA" -> TẢI THÔNG TIN NHÂN VIÊN ĐÓ
+if (isset($_GET['chitiet_tk'])) {
+    $maTKDetail = (int)$_GET['chitiet_tk'];
+    foreach ($dsNhanVien as $item) {
+        if ((int)$item['MaTaiKhoan'] === $maTKDetail) {
+            $detailStaff = $item;
             break;
         }
     }
-    if ($detailStaff) {
-        $stmtShifts =$conn->prepare("
-            SELECT * FROM lichlamviec
-            WHERE MaNhanVien = ?
-            ORDER BY NgayLam DESC, MaLichLam DESC
-        ");
-        $stmtShifts->execute([$maNVDetail]);
-        $staffShifts =$stmtShifts->fetchAll();
-    }
 }
-
-// 7. LẤY 6 LỊCH LÀM VIỆC MỚI THIẾT LẬP GẦN ĐÂY
-$dsLichLamGanDay =$conn->query("
-    SELECT llv.*, nv.HoTen
-    FROM lichlamviec llv
-    JOIN nhanvien nv ON llv.MaNhanVien = nv.MaNhanVien
-    ORDER BY llv.NgayLam DESC, llv.MaLichLam DESC
-    LIMIT 6
-")->fetchAll();
 ?>
 <!DOCTYPE html>
 <html lang="vi">
@@ -490,8 +417,7 @@ $dsLichLamGanDay =$conn->query("
             color: #c81e1e;
         }
 
-        .form-group input,
-        .form-group select {
+        .form-group input {
             width: 100%;
             padding: 10px 13px;
             border: 1.5px solid #dce3d9;
@@ -502,10 +428,15 @@ $dsLichLamGanDay =$conn->query("
             outline: none;
         }
 
-        .form-group input:focus,
-        .form-group select:focus {
+        .form-group input:focus {
             border-color: #556e57;
             background-color: #ffffff;
+        }
+
+        .form-group input[readonly] {
+            background-color: #f2f4f0;
+            color: #6b786e;
+            cursor: not-allowed;
         }
 
         .form-actions {
@@ -515,44 +446,6 @@ $dsLichLamGanDay =$conn->query("
             display: flex;
             align-items: center;
             gap: 10px;
-        }
-
-        /* Danh sách ca làm riêng trong khung Chi tiết nhân viên */
-        .staff-shifts-box {
-            margin-top: 18px;
-            padding-top: 16px;
-            border-top: 1px dashed #dce3d9;
-        }
-
-        .staff-shifts-box h4 {
-            font-size: 14px;
-            font-weight: 800;
-            color: #243429;
-            margin-bottom: 10px;
-        }
-
-        .shift-chip-list {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 8px;
-        }
-
-        .shift-chip {
-            background-color: #f3f6f1;
-            border: 1px solid #dce3d9;
-            border-radius: 8px;
-            padding: 7px 12px;
-            font-size: 12.5px;
-            color: #2c3e32;
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-        }
-
-        .shift-chip a {
-            color: #c81e1e;
-            text-decoration: none;
-            font-weight: 700;
         }
 
         /* ================= BẢNG DANH SÁCH NHÂN VIÊN ================= */
@@ -566,7 +459,7 @@ $dsLichLamGanDay =$conn->query("
         .staff-header,
         .staff-row {
             display: grid;
-            grid-template-columns: 95px 1.25fr 1.25fr 0.9fr 1fr 0.95fr 90px;
+            grid-template-columns: 95px 1.2fr 1.4fr 1fr 1.3fr 110px 95px;
             align-items: center;
             gap: 12px;
             padding: 14px 22px;
@@ -599,14 +492,14 @@ $dsLichLamGanDay =$conn->query("
             color: #243429;
         }
 
-        .status-working {
-            color: #2f6b3c;
-            font-weight: 600;
-        }
-
-        .status-leave {
-            color: #a16207;
-            font-weight: 600;
+        .badge-count {
+            background-color: #eef3ec;
+            color: #2f5738;
+            font-weight: 700;
+            font-size: 12px;
+            padding: 4px 10px;
+            border-radius: 20px;
+            display: inline-block;
         }
 
         .link-detail {
@@ -619,80 +512,18 @@ $dsLichLamGanDay =$conn->query("
             text-decoration: underline;
         }
 
-        /* ================= KHUNG THIẾT LẬP LỊCH LÀM VIỆC ================= */
-        .schedule-card {
+        .empty-box {
             background-color: #ffffff;
             border: 1px solid #eceae4;
-            border-radius: 14px;
-            padding: 24px 28px;
-            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.015);
-        }
-
-        .schedule-card h3 {
-            font-size: 17px;
-            font-weight: 800;
-            color: #243429;
-            margin-bottom: 18px;
-        }
-
-        .schedule-form-grid {
-            display: grid;
-            grid-template-columns: 1.1fr 1fr 1fr 1.3fr;
-            gap: 14px;
-            margin-bottom: 16px;
-        }
-
-        .schedule-footer {
-            display: flex;
-            justify-content: flex-end;
-        }
-
-        .recent-schedules {
-            margin-top: 20px;
-            padding-top: 16px;
-            border-top: 1px solid #f0ede6;
-        }
-
-        .recent-schedules h4 {
-            font-size: 13.5px;
-            font-weight: 700;
-            color: #4f5e53;
-            margin-bottom: 10px;
-        }
-
-        .schedule-mini-list {
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-        }
-
-        .schedule-mini-item {
-            background-color: #faf7f2;
-            border: 1px solid #eceae4;
-            border-radius: 8px;
-            padding: 10px 14px;
-            font-size: 13px;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 12px;
-            flex-wrap: wrap;
-        }
-
-        .btn-del-shift {
-            color: #c81e1e;
-            text-decoration: none;
-            font-weight: 600;
-            font-size: 12.5px;
-        }
-
-        .btn-del-shift:hover {
-            text-decoration: underline;
+            border-radius: 12px;
+            padding: 32px;
+            text-align: center;
+            color: #77857a;
+            font-size: 14px;
         }
 
         @media (max-width: 1120px) {
-            .form-grid-3,
-            .schedule-form-grid {
+            .form-grid-3 {
                 grid-template-columns: 1fr 1fr;
             }
             .staff-header {
@@ -711,8 +542,7 @@ $dsLichLamGanDay =$conn->query("
             .sidebar {
                 width: 100%;
             }
-            .form-grid-3,
-            .schedule-form-grid {
+            .form-grid-3 {
                 grid-template-columns: 1fr;
             }
         }
@@ -773,8 +603,8 @@ $dsLichLamGanDay =$conn->query("
         <!-- THẺ TIÊU ĐỀ DANH SÁCH NHÂN VIÊN -->
         <div class="header-banner-card">
             <div>
-                <h2>Danh sách nhân viên</h2>
-                <p>Quản lý hồ sơ nhân viên, chuyên môn, lịch làm việc và tình trạng hoạt động.</p>
+                <h2>Danh sách nhân viên (<?= count($dsNhanVien) ?>)</h2>
+                <p>Quản lý tài khoản và thông tin liên hệ của nhân viên chăm sóc.</p>
             </div>
 
             <button type="button" class="btn-primary" id="btn-toggle-add">+ Thêm nhân viên</button>
@@ -783,7 +613,7 @@ $dsLichLamGanDay =$conn->query("
         <!-- FORM THÊM NHÂN VIÊN MỚI -->
         <div class="panel-form-card <?= $openAddForm ? 'open' : '' ?>" id="add-staff-card">
             <div class="panel-form-title">Thêm nhân viên mới</div>
-            <div class="panel-form-sub">Tạo tài khoản đăng nhập và phân công chuyên môn cho nhân viên mới.</div>
+            <div class="panel-form-sub">Tạo đồng thời tài khoản đăng nhập và hồ sơ nhân viên trong hệ thống.</div>
 
             <form method="POST" action="admin_nhanvien.php">
                 <input type="hidden" name="action" value="add_staff">
@@ -791,7 +621,7 @@ $dsLichLamGanDay =$conn->query("
                 <div class="form-grid-3">
                     <div class="form-group">
                         <label>Họ và tên <span>*</span></label>
-                        <input type="text" name="ho_ten" required placeholder="Ví dụ: Nguyễn An"
+                        <input type="text" name="ho_ten" required placeholder="Ví dụ: Nguyễn Văn An"
                                value="<?= htmlspecialchars($_POST['ho_ten'] ?? '') ?>">
                     </div>
 
@@ -808,17 +638,126 @@ $dsLichLamGanDay =$conn->query("
                     </div>
 
                     <div class="form-group">
-                        <label>Chuyên môn chính <span>*</span></label>
-                        <select name="chuyen_mon">
-                            <option value="Tắm & sấy">Tắm & sấy</option>
-                            <option value="Vệ sinh, spa">Vệ sinh, spa</option>
-                            <option value="Cắt tỉa lông">Cắt tỉa lông</option>
-                            <option value="Chăm sóc móng">Chăm sóc móng</option>
-                            <option value="Chăm sóc toàn diện">Chăm sóc toàn diện</option>
-                        </select>
+                        <label>Mật khẩu khởi tạo <span>*</span></label>
+                        <input type="password" name="mat_khau" required placeholder="Tối thiểu 6 ký tự">
+                    </div>
+
+                    <div class="form-group" style="grid-column: span 2;">
+                        <label>Địa chỉ</label>
+                        <input type="text" name="dia_chi" placeholder="Ví dụ: Quận 8, TP.HCM"
+                               value="<?= htmlspecialchars($_POST['dia_chi'] ?? '') ?>">
+                    </div>
+                </div>
+
+                <div class="form-actions">
+                    <button type="submit" class="btn-primary">Lưu nhân viên</button>
+                    <button type="button" class="btn-secondary" id="btn-cancel-add">Hủy</button>
+                </div>
+            </form>
+        </div>
+
+        <!-- FORM CHỈNH SỬA HỒ SƠ NHÂN VIÊN KHI BẤM "SỬA" -->
+        <?php if ($detailStaff): ?>
+        <div class="panel-form-card open">
+            <div class="panel-form-title">Cập nhật thông tin nhân viên</div>
+            <div class="panel-form-sub">Chỉnh sửa họ tên, số điện thoại và địa chỉ liên hệ.</div>
+
+            <form method="POST" action="admin_nhanvien.php">
+                <input type="hidden" name="action" value="update_staff">
+                <input type="hidden" name="ma_tai_khoan" value="<?= (int)$detailStaff['MaTaiKhoan'] ?>">
+                <input type="hidden" name="ma_nhan_vien" value="<?= (int)($detailStaff['MaNhanVien'] ?? 0) ?>">
+
+                <div class="form-grid-3">
+                    <div class="form-group">
+                        <label>Họ và tên <span>*</span></label>
+                        <input type="text" name="ho_ten" required
+                               value="<?= htmlspecialchars($detailStaff['HoTen'] ?? '') ?>">
                     </div>
 
                     <div class="form-group">
-                        <label>Ca làm mặc định <span>*</span></label>
-                        <select name="ca_lam">
-                            <option value="Sáng">Sáng (08:00–12:00)</option>
+                        <label>Email đăng nhập</label>
+                        <input type="email" readonly
+                               value="<?= htmlspecialchars($detailStaff['Email']) ?>">
+                    </div>
+
+                    <div class="form-group">
+                        <label>Số điện thoại <span>*</span></label>
+                        <input type="text" name="sdt" required
+                               value="<?= htmlspecialchars($detailStaff['SDT']) ?>">
+                    </div>
+
+                    <div class="form-group" style="grid-column: span 3;">
+                        <label>Địa chỉ</label>
+                        <input type="text" name="dia_chi"
+                               value="<?= htmlspecialchars($detailStaff['DiaChi'] ?? '') ?>">
+                    </div>
+                </div>
+
+                <div class="form-actions">
+                    <button type="submit" class="btn-primary">Lưu thay đổi</button>
+                    <a href="admin_nhanvien.php" class="btn-secondary">Đóng</a>
+                </div>
+            </form>
+        </div>
+        <?php endif; ?>
+
+        <!-- BẢNG DANH SÁCH NHÂN VIÊN -->
+        <?php if (empty($dsNhanVien)): ?>
+            <div class="empty-box">Chưa có tài khoản nhân viên nào trong hệ thống. Nhấn <strong>+ Thêm nhân viên</strong> để tạo mới.</div>
+        <?php else: ?>
+            <div class="staff-table">
+                <div class="staff-header">
+                    <div>Mã NV</div>
+                    <div>Họ và tên</div>
+                    <div>Email</div>
+                    <div>Số điện thoại</div>
+                    <div>Địa chỉ</div>
+                    <div>Lịch đã nhận</div>
+                    <div>Thao tác</div>
+                </div>
+
+                <?php foreach ($dsNhanVien as $nv): ?>
+                    <?php
+                        $maNVText = !empty($nv['MaNhanVien'])
+                            ? 'NV' . str_pad($nv['MaNhanVien'], 3, '0', STR_PAD_LEFT)
+                            : 'TK' . str_pad($nv['MaTaiKhoan'], 3, '0', STR_PAD_LEFT);
+                        $hoTenHienThi = !empty($nv['HoTen']) ? $nv['HoTen'] : '(Chưa cập nhật tên)';
+                        $diaChiHienThi = !empty($nv['DiaChi']) ? $nv['DiaChi'] : 'Chưa cập nhật';
+                    ?>
+                    <div class="staff-row">
+                        <div class="col-code"><?= $maNVText ?></div>
+                        <div><strong><?= htmlspecialchars($hoTenHienThi) ?></strong></div>
+                        <div><?= htmlspecialchars($nv['Email']) ?></div>
+                        <div><?= htmlspecialchars($nv['SDT']) ?></div>
+                        <div><?= htmlspecialchars($diaChiHienThi) ?></div>
+                        <div><span class="badge-count"><?= (int)$nv['SoLichNhan'] ?> lịch</span></div>
+                        <div>
+                            <a class="link-detail" href="admin_nhanvien.php?chitiet_tk=<?= (int)$nv['MaTaiKhoan'] ?>">Cập nhật</a>
+                        </div>
+                    </div>
+                <?php endforeach; ?>
+            </div>
+        <?php endif; ?>
+    </main>
+</div>
+
+<script>
+    const btnToggleAdd = document.getElementById('btn-toggle-add');
+    const btnCancelAdd = document.getElementById('btn-cancel-add');
+    const addStaffCard = document.getElementById('add-staff-card');
+
+    if (btnToggleAdd && addStaffCard) {
+        btnToggleAdd.addEventListener('click', function () {
+            addStaffCard.classList.toggle('open');
+        });
+    }
+
+    if (btnCancelAdd && addStaffCard) {
+        btnCancelAdd.addEventListener('click', function () {
+            addStaffCard.classList.remove('open');
+        });
+    }
+</script>
+
+</body>
+</html>
