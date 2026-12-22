@@ -13,25 +13,28 @@ $error   = '';
 $success = '';
 
 // Lấy ID thú cưng nếu nhân viên bấm "Hồ sơ" từ ca làm hoặc từ danh sách
-$petId = isset($_GET['pet_id']) ? (int)$_GET['pet_id'] : (isset($_GET['id']) ? (int)$_GET['id'] : 0);
+$petId      = isset($_GET['pet_id']) ? (int)$_GET['pet_id'] : (isset($_GET['id']) ? (int)$_GET['id'] : 0);
+$histFilter = (isset($_GET['ls']) && $_GET['ls'] === 'cancelled') ? 'cancelled' : 'active';
 
 // 1. XỬ LÝ CẬP NHẬT CÂN NẶNG, DỊ ỨNG & GHI CHÚ CHĂM SÓC CỦA THÚ CƯNG
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'cap_nhat_cham_soc') {
-    $maTC    = (int)$_POST['ma_thu_cung'];
+    $maTC    = (int)($_POST['ma_thu_cung'] ?? 0);
     $canNang = floatval($_POST['can_nang'] ?? 0);
     $diUng   = trim($_POST['di_ung'] ?? '');
     $ghiChu  = trim($_POST['ghi_chu'] ?? '');
 
     $petId = $maTC;
 
-    if ($canNang <= 0) {
+    if ($maTC <= 0) {
+        $error = 'Mã thú cưng không hợp lệ!';
+    } elseif ($canNang <= 0) {
         $error = 'Cân nặng của thú cưng phải lớn hơn 0 kg!';
     } else {
         $diUngVal  = ($diUng !== '') ? $diUng : null;
         $ghiChuVal = ($ghiChu !== '') ? $ghiChu : null;
 
         $stmtUpd = $conn->prepare("
-            UPDATE ThuCung 
+            UPDATE ThuCung
             SET CanNang = ?, DiUng = ?, GhiChu = ?
             WHERE MaThuCung = ?
         ");
@@ -41,8 +44,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 }
 
 // 2. NẾU CÓ PET_ID -> LẤY CHI TIẾT 1 HỒ SƠ + LỊCH SỬ CHĂM SÓC CỦA BÉ ĐÓ
-$petDetail = null;
-$lichSuChamSoc = [];
+$petDetail      = null;
+$lichSuHoatDong = [];
+$lichSuDaHuy    = [];
 
 if ($petId > 0) {
     $stmtDetail = $conn->prepare("
@@ -64,17 +68,25 @@ if ($petId > 0) {
             JOIN DichVu dv ON lh.MaDichVu = dv.MaDichVu
             LEFT JOIN NhanVien nv ON lh.MaNhanVien = nv.MaNhanVien
             WHERE lh.MaThuCung = ?
-            ORDER BY lh.ThoiGianBD DESC
+            ORDER BY lh.ThoiGianBD DESC, lh.MaLichHen DESC
         ");
         $stmtHist->execute([$petId]);
-        $lichSuChamSoc = $stmtHist->fetchAll();
+        $tatCaLichSu = $stmtHist->fetchAll();
+
+        foreach ($tatCaLichSu as $lsItem) {
+            if ($lsItem['TrangThai'] === 'Đã hủy') {
+                $lichSuDaHuy[] = $lsItem;
+            } else {
+                $lichSuHoatDong[] = $lsItem;
+            }
+        }
     } else {
         $error = 'Không tìm thấy hồ sơ thú cưng yêu cầu!';
     }
 }
 
 // 3. NẾU KHÔNG XEM CHI TIẾT -> LẤY DANH SÁCH TẤT CẢ THÚ CƯNG (CÓ TÌM KIẾM)
-$keyword = trim($_GET['q'] ?? '');
+$keyword   = trim($_GET['q'] ?? '');
 $dsThuCung = [];
 
 if (!$petDetail) {
@@ -99,12 +111,12 @@ if (!$petDetail) {
 
 function getHistoryStatusClass($status) {
     switch ($status) {
-        case 'Hoàn thành': return 'st-done';
+        case 'Hoàn thành':     return 'st-done';
         case 'Đang thực hiện': return 'st-progress';
-        case 'Đã xác nhận': return 'st-confirmed';
-        case 'Chờ xác nhận': return 'st-pending';
-        case 'Đã hủy': return 'st-cancel';
-        default: return '';
+        case 'Đã xác nhận':    return 'st-confirmed';
+        case 'Chờ xác nhận':   return 'st-pending';
+        case 'Đã hủy':         return 'st-cancel';
+        default:               return '';
     }
 }
 ?>
@@ -114,7 +126,7 @@ function getHistoryStatusClass($status) {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title><?= $petDetail ? 'Hồ sơ: ' . htmlspecialchars($petDetail['TenThuCung']) : 'Hồ sơ thú cưng' ?> - Pet Care & Spa</title>
-    <Style>
+    <style>
         * {
             box-sizing: border-box;
             margin: 0;
@@ -349,7 +361,6 @@ function getHistoryStatusClass($status) {
             align-items: start;
         }
 
-        /* Cột trái: Thẻ thông tin bé cưng & chủ nuôi */
         .pet-profile-card {
             background-color: #ffffff;
             border: 1px solid #eceae4;
@@ -436,7 +447,6 @@ function getHistoryStatusClass($status) {
             color: #b45309;
         }
 
-        /* Cột phải: Form cập nhật chăm sóc & Lịch sử dịch vụ */
         .right-column {
             display: flex;
             flex-direction: column;
@@ -463,6 +473,48 @@ function getHistoryStatusClass($status) {
             font-size: 13.5px;
             color: #77857a;
             margin-bottom: 20px;
+        }
+
+        .history-header-bar {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 14px;
+            flex-wrap: wrap;
+            margin-bottom: 18px;
+        }
+
+        .history-header-bar .section-sub {
+            margin-bottom: 0;
+        }
+
+        .hist-tabs {
+            display: flex;
+            gap: 6px;
+            flex-wrap: wrap;
+        }
+
+        .hist-tab {
+            text-decoration: none;
+            font-size: 12.5px;
+            font-weight: 600;
+            padding: 7px 13px;
+            border-radius: 8px;
+            background-color: #faf7f2;
+            color: #4f5e53;
+            border: 1px solid #e6e4dd;
+            transition: background-color 0.2s, color 0.2s;
+            white-space: nowrap;
+        }
+
+        .hist-tab:hover {
+            background-color: #eef3eb;
+        }
+
+        .hist-tab.active {
+            background-color: #556e57;
+            border-color: #556e57;
+            color: #ffffff;
         }
 
         .form-grid {
@@ -522,9 +574,9 @@ function getHistoryStatusClass($status) {
         .history-head,
         .history-row {
             display: grid;
-            grid-template-columns: 125px 1.3fr 1.1fr 115px;
+            grid-template-columns: 145px 1.4fr 1.1fr 125px;
             align-items: center;
-            gap: 10px;
+            gap: 12px;
             padding: 12px 16px;
             border-radius: 8px;
             font-size: 13.5px;
@@ -543,16 +595,48 @@ function getHistoryStatusClass($status) {
             border: 1px solid #f0ede6;
         }
 
-        .status-pill-sm {
-            font-weight: 700;
-            font-size: 12.5px;
+        .history-row.is-cancelled {
+            background-color: #f9f9f7;
+            opacity: 0.72;
         }
 
-        .st-done { color: #2f6b3c; }
-        .st-progress { color: #1d4ed8; }
-        .st-confirmed { color: #4c6451; }
-        .st-pending { color: #a16207; }
-        .st-cancel { color: #b91c1c; }
+        .history-row.is-cancelled .hist-service {
+            text-decoration: line-through;
+            color: #6b786e;
+        }
+
+        .hist-time-col {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+        }
+
+        .hist-code {
+            font-size: 11.5px;
+            font-weight: 600;
+            color: #77857a;
+            letter-spacing: 0.3px;
+        }
+
+        .hist-staff.unassigned {
+            color: #8c988f;
+            font-style: italic;
+        }
+
+        .status-pill-sm {
+            display: inline-block;
+            font-weight: 700;
+            font-size: 12px;
+            padding: 4px 10px;
+            border-radius: 999px;
+            white-space: nowrap;
+        }
+
+        .st-done      { background-color: #e6f4ea; color: #2f6b3c; }
+        .st-progress  { background-color: #e8f0fe; color: #1d4ed8; }
+        .st-confirmed { background-color: #edf2eb; color: #36503b; }
+        .st-pending   { background-color: #fef3c7; color: #92400e; }
+        .st-cancel    { background-color: #fde8e8; color: #b91c1c; }
 
         /* ================= CHẾ ĐỘ DANH SÁCH TẤT CẢ THÚ CƯNG ================= */
         .search-bar-card {
@@ -718,7 +802,7 @@ function getHistoryStatusClass($status) {
                 grid-template-columns: 1fr 1fr;
             }
         }
-    </Style>
+    </style>
 </head>
 <body>
 
@@ -757,7 +841,7 @@ function getHistoryStatusClass($status) {
 
             <div class="top-actions">
                 <?php if ($petDetail): ?>
-                    <a href="nhanvien_tongquan.php" class="btn-secondary">Quay lại</a>
+                    <a href="nhanvien_lichhen.php" class="btn-secondary">Quay lại</a>
                     <a href="nhanvien_thucung.php" class="btn-secondary">Tất cả thú cưng</a>
                 <?php endif; ?>
                 <div class="user-pill">
@@ -778,8 +862,12 @@ function getHistoryStatusClass($status) {
         <?php if ($petDetail): ?>
             <!-- ================= GIAO DIỆN XEM CHI TIẾT 1 HỒ SƠ THÚ CƯNG ================= -->
             <?php
-                $isCat = (mb_stripos($petDetail['Loai'], 'mèo') !== false);
+                $isCat      = (mb_stripos($petDetail['Loai'], 'mèo') !== false);
                 $hasAllergy = !empty(trim($petDetail['DiUng'] ?? ''));
+                $dsHienThi  = ($histFilter === 'cancelled') ? $lichSuDaHuy : $lichSuHoatDong;
+                $emptyMsg   = ($histFilter === 'cancelled')
+                    ? 'Bé chưa có lịch hẹn nào đã hủy.'
+                    : 'Bé chưa có lịch hẹn nào đang thực hiện hoặc hoàn thành.';
             ?>
             <div class="detail-layout">
                 <!-- Cột trái: Thông tin bé & Chủ nuôi -->
@@ -822,15 +910,15 @@ function getHistoryStatusClass($status) {
                         <div class="section-title">Cập nhật ghi chú & tình trạng chăm sóc</div>
                         <div class="section-sub">Ghi lại cân nặng thực tế, phản ứng dị ứng hoặc lưu ý sau khi thực hiện dịch vụ.</div>
 
-                        <form method="POST" action="nhanvien_thucung.php?pet_id=<?= $petDetail['MaThuCung'] ?>">
+                        <form method="POST" action="nhanvien_thucung.php?pet_id=<?= (int)$petDetail['MaThuCung'] ?><?= ($histFilter === 'cancelled') ? '&ls=cancelled' : '' ?>">
                             <input type="hidden" name="action" value="cap_nhat_cham_soc">
-                            <input type="hidden" name="ma_thu_cung" value="<?= $petDetail['MaThuCung'] ?>">
+                            <input type="hidden" name="ma_thu_cung" value="<?= (int)$petDetail['MaThuCung'] ?>">
 
                             <div class="form-grid">
                                 <div class="form-group">
                                     <label>Cân nặng thực tế (kg) *</label>
                                     <input type="number" step="0.1" min="0.1" name="can_nang"
-                                           value="<?= $petDetail['CanNang'] ?>" required>
+                                           value="<?= htmlspecialchars($petDetail['CanNang']) ?>" required>
                                 </div>
 
                                 <div class="form-group">
@@ -855,10 +943,25 @@ function getHistoryStatusClass($status) {
 
                     <!-- Lịch sử chăm sóc của bé -->
                     <div class="history-card">
-                        <div class="section-title">Lịch sử dịch vụ của <?= htmlspecialchars($petDetail['TenThuCung']) ?></div>
-                        <div class="section-sub">Các lịch hẹn đã và đang thực hiện tại Spa.</div>
+                        <div class="history-header-bar">
+                            <div>
+                                <div class="section-title">Lịch sử dịch vụ của <?= htmlspecialchars($petDetail['TenThuCung']) ?></div>
+                                <div class="section-sub">Các lịch hẹn đã và đang thực hiện tại Spa.</div>
+                            </div>
 
-                        <?php if (count($lichSuChamSoc) > 0): ?>
+                            <div class="hist-tabs">
+                                <a href="nhanvien_thucung.php?pet_id=<?= (int)$petDetail['MaThuCung'] ?>"
+                                   class="hist-tab <?= ($histFilter === 'active') ? 'active' : '' ?>">
+                                    Đang làm & hoàn thành (<?= count($lichSuHoatDong) ?>)
+                                </a>
+                                <a href="nhanvien_thucung.php?pet_id=<?= (int)$petDetail['MaThuCung'] ?>&ls=cancelled"
+                                   class="hist-tab <?= ($histFilter === 'cancelled') ? 'active' : '' ?>">
+                                    Đã hủy (<?= count($lichSuDaHuy) ?>)
+                                </a>
+                            </div>
+                        </div>
+
+                        <?php if (count($dsHienThi) > 0): ?>
                             <div class="history-table">
                                 <div class="history-head">
                                     <div>Ngày & Giờ</div>
@@ -867,11 +970,17 @@ function getHistoryStatusClass($status) {
                                     <div>Trạng thái</div>
                                 </div>
 
-                                <?php foreach ($lichSuChamSoc as $ls): ?>
-                                    <div class="history-row">
-                                        <div><strong><?= date('d/m/Y · H:i', strtotime($ls['ThoiGianBD'])) ?></strong></div>
-                                        <div><?= htmlspecialchars($ls['TenDichVu']) ?></div>
-                                        <div><?= !empty($ls['TenNhanVien']) ? htmlspecialchars($ls['TenNhanVien']) : 'Chưa phân công' ?></div>
+                                <?php foreach ($dsHienThi as $ls): ?>
+                                    <?php $isCancelled = ($ls['TrangThai'] === 'Đã hủy'); ?>
+                                    <div class="history-row <?= $isCancelled ? 'is-cancelled' : '' ?>">
+                                        <div class="hist-time-col">
+                                            <strong><?= date('d/m/Y · H:i', strtotime($ls['ThoiGianBD'])) ?></strong>
+                                            <span class="hist-code">LH<?= str_pad((int)$ls['MaLichHen'], 3, '0', STR_PAD_LEFT) ?></span>
+                                        </div>
+                                        <div class="hist-service"><?= htmlspecialchars($ls['TenDichVu']) ?></div>
+                                        <div class="hist-staff <?= empty($ls['TenNhanVien']) ? 'unassigned' : '' ?>">
+                                            <?= !empty($ls['TenNhanVien']) ? htmlspecialchars($ls['TenNhanVien']) : 'Chưa phân công' ?>
+                                        </div>
                                         <div>
                                             <span class="status-pill-sm <?= getHistoryStatusClass($ls['TrangThai']) ?>">
                                                 <?= htmlspecialchars($ls['TrangThai']) ?>
@@ -881,7 +990,7 @@ function getHistoryStatusClass($status) {
                                 <?php endforeach; ?>
                             </div>
                         <?php else: ?>
-                            <div class="empty-box">Bé chưa có lịch sử dịch vụ nào.</div>
+                            <div class="empty-box"><?= $emptyMsg ?></div>
                         <?php endif; ?>
                     </div>
                 </div>
@@ -932,7 +1041,7 @@ function getHistoryStatusClass($status) {
                                 <span class="allergy-tag <?= $hasAllergy ? 'warn' : '' ?>">
                                     <?= $hasAllergy ? 'Có lưu ý dị ứng' : 'Không dị ứng' ?>
                                 </span>
-                                <a href="nhanvien_thucung.php?pet_id=<?= $pet['MaThuCung'] ?>" class="btn-view-pet">
+                                <a href="nhanvien_thucung.php?pet_id=<?= (int)$pet['MaThuCung'] ?>" class="btn-view-pet">
                                     Xem hồ sơ →
                                 </a>
                             </div>

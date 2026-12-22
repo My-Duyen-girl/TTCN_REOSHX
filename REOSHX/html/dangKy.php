@@ -16,8 +16,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $error = 'Vui lòng điền đầy đủ các thông tin bắt buộc!';
     } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
         $error = 'Địa chỉ Email không đúng định dạng!';
-    } elseif (!preg_match('/^[0-9]{9,11}$/', $sdt)) {
-        $error = 'Số điện thoại phải gồm 9 đến 11 chữ số!';
+    } elseif (!preg_match('/^[0-9]{10}$/', $sdt)) {
+        $error = 'Số điện thoại phải đủ 10 chữ số!';
     } elseif (strlen($mat_khau) < 6) {
         $error = 'Mật khẩu phải có ít nhất 6 ký tự!';
     } elseif ($mat_khau !== $xac_nhan_mk) {
@@ -48,15 +48,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $success = 'Đăng ký tài khoản thành công! <a href="dangNhap.php">Nhấn vào đây để đăng nhập</a>';
                 $_POST = []; // Xóa dữ liệu cũ trên form sau khi tạo thành công
             } catch (Exception $e) {
+            if ($conn->inTransaction()) {
                 $conn->rollBack();
-                $error = 'Có lỗi xảy ra khi tạo tài khoản: ' . $e->getMessage();
             }
+            $error = 'Có lỗi xảy ra khi tạo tài khoản. Vui lòng thử lại sau!';
+        }
         }
     }
 }
 ?>
 <!DOCTYPE html>
-<html lang="en">
+<html lang="vi">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -247,9 +249,12 @@ h1 {
         </div>
 
         <div class="form-group">
-            <input type="text" name="sdt" placeholder="Số điện thoại *"
-                   value="<?= htmlspecialchars($_POST['sdt'] ?? '') ?>" required>
+            <input type="text" name="sdt" placeholder="Số điện thoại (10 chữ số) *" 
+                               maxlength="10" pattern="[0-9]{10}" inputmode="numeric"
+                               title="Số điện thoại phải gồm đúng 10 chữ số"
+                    value="<?= htmlspecialchars($_POST['sdt'] ?? '') ?>" required>
         </div>
+
 
         <div class="form-group">
             <input type="text" name="dia_chi" placeholder="Địa chỉ liên hệ (không bắt buộc)"

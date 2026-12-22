@@ -77,12 +77,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($stmtOverlap->rowCount() > 0) {
             $error = 'Bé thú cưng này đã có lịch hẹn trùng vào khung giờ trên. Vui lòng chọn giờ khác!';
         } else {
-           
+            // Đã bỏ lệnh INSERT bị lặp - chỉ lưu 1 lần duy nhất
             $sqlInsert = "INSERT INTO LichHen (MaThuCung, MaDichVu, MaNhanVien, ThoiGianBD, ThoiGianKT, TrangThai)
-              VALUES (?, ?, NULL, ?, ?, 'Chờ xác nhận')";
-            $stmtIns = $conn->prepare($sqlInsert);
-            $stmtIns->execute([$maThuCung, $maDichVu, $thoiGianBD, $thoiGianKT]);
-
+                          VALUES (?, ?, NULL, ?, ?, 'Chờ xác nhận')";
             $stmtIns = $conn->prepare($sqlInsert);
             $stmtIns->execute([$maThuCung, $maDichVu, $thoiGianBD, $thoiGianKT]);
 
@@ -563,7 +560,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 <div class="booking-form-card">
                     <div class="card-title">Thông tin lịch hẹn</div>
 
-                    <form method="POST" action="khachhang_datlich.php">
+                    <form method="POST" action="khachhang_datlich.php" id="booking-form">
                         <!-- 1. Chọn thú cưng -->
                         <div class="form-group">
                             <label for="select-pet">Chọn thú cưng *</label>
@@ -669,6 +666,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     const inputTime     = document.getElementById('input-time');
     const datePills     = document.querySelectorAll('.date-pill');
     const timePills     = document.querySelectorAll('.time-pill');
+    const bookingForm   = document.getElementById('booking-form');
 
     function calcEndTime(startTime) {
         const [h, m] = startTime.split(':').map(Number);
@@ -710,6 +708,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if (selectPet) selectPet.addEventListener('change', updateSummary);
     if (selectService) selectService.addEventListener('change', updateSummary);
+
+    // Chặn bấm đúp nút gửi form tạo lịch trùng
+    if (bookingForm) {
+        let daGui = false;
+        bookingForm.addEventListener('submit', function (e) {
+            if (daGui) {
+                e.preventDefault();
+                return;
+            }
+            daGui = true;
+            const btn = this.querySelector('button[type="submit"]');
+            if (btn) {
+                btn.textContent = 'Đang đặt lịch...';
+                btn.style.opacity = '0.7';
+            }
+        });
+    }
 
     // Khởi tạo dữ liệu tóm tắt ngay khi mở trang
     updateSummary();

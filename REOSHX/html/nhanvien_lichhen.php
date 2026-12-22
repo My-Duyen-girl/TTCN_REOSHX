@@ -1,5 +1,6 @@
 <?php
 session_start();
+date_default_timezone_set('Asia/Ho_Chi_Minh');
 require_once '../db.php';
 
 // Kiểm tra quyền truy cập Nhân viên
@@ -10,6 +11,7 @@ if (!isset($_SESSION['VaiTro']) || $_SESSION['VaiTro'] !== 'Nhân viên' || empt
 
 $maNV    = (int)$_SESSION['MaNhanVien'];
 $hoTenNV = $_SESSION['HoTen'] ?? 'Nhân viên';
+$today   = date('Y-m-d');
 $error   = '';
 $success = '';
 
@@ -21,42 +23,101 @@ $keyword = trim($_GET['q'] ?? '');
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ma_lich_hen'], $_POST['action_type'])) {
     $maLH   = (int)$_POST['ma_lich_hen'];
     $action = $_POST['action_type'];
-    $maCode = 'PC-' . str_pad($maLH, 4, '0', STR_PAD_LEFT);
+    $maCode = 'LH' . str_pad($maLH, 3, '0', STR_PAD_LEFT);
 
-    if ($action === 'xac_nhan') {
-        $stmtUpd = $conn->prepare("
-            UPDATE LichHen 
-            SET TrangThai = 'Đã xác nhận', MaNhanVien = ? 
-            WHERE MaLichHen = ? AND TrangThai = 'Chờ xác nhận'
-        ");
-        $stmtUpd->execute([$maNV, $maLH]);
-        if ($stmtUpd->rowCount() > 0) {
-            $success = "Đã xác nhận lịch hẹn {$maCode} và phân công cho bạn phụ trách!";
+    $stmtCur = $conn->prepare("
+        SELECT MaLichHen, MaNhanVien, ThoiGianBD, ThoiGianKT, TrangThai
+        FROM LichHen
+        WHERE MaLichHen = ?
+        LIMIT 1
+    ");
+    $stmtCur->execute([$maLH]);
+    $curLH = $stmtCur->fetch(PDO::FETCH_ASSOC);
+
+    if (!$curLH) {
+        $error = "Không tìm thấy lịch hẹn {$maCode}!";
+    } elseif ($action === 'xac_nhan') {
+        if ($curLH['TrangThai'] !== 'Chờ xác nhận') {
+            $error = "Không thể xác nhận lịch hẹn {$maCode} (trạng thái hiện tại: {$curLH['TrangThai']}).";
+        } else {
+            $maAssign = !empty($curLH['MaNhanVien']) ? (int)$curLH['MaNhanVien'] : $maNV;
+            $stmtBusy = $conn->prepare("
+                SELECT MaLichHen FROM LichHen
+                WHERE MaNhanVien = ?
+                  AND MaLichHen != ?
+                  AND TrangThai IN ('Đã xác nhận', 'Đang thực hiện')
+                  AND (ThoiGianBD < ? AND ThoiGianKT > ?)
+                LIMIT 1
+            ");
+            $stmtBusy->execute([$maAssign, $maLH, $curLH['ThoiGianKT'], $curLH['ThoiGianBD']]);
+            $busyRow = $stmtBusy->fetch(PDO::FETCH_ASSOC);
+
+            if ($busyRow) {
+                $busyCode = 'LH' . str_pad((int)$busyRow['MaLichHen'], 3, '0', STR_PAD_LEFT);
+                $error = "Không thể xác nhận {$maCode}: nhân viên phụ trách đang có lịch {$busyCode} trùng khung giờ!";
+            } else {
+                $stmtUpd = $conn->prepare("
+                    UPDATE LichHen
+                    SET TrangThai = 'Đã xác nhận', MaNhanVien = COALESCE(MaNhanVien, ?)
+                    WHERE MaLichHen = ? AND TrangThai = 'Chờ xác nhận'
+                ");
+                $stmtUpd->execute([$maNV, $maLH]);
+                if ($stmtUpd->rowCount() > 0) {
+                    $success = "Đã xác nhận lịch hẹn {$maCode} và phân công phụ trách!";
+                } else {
+                    $error = "Không thể xác nhận lịch hẹn {$maCode} (trạng thái có thể đã thay đổi).";
+                }
+            }
         }
     } elseif ($action === 'bat_dau') {
-        $stmtUpd = $conn->prepare("
-            UPDATE LichHen 
-            SET TrangThai = 'Đang thực hiện', MaNhanVien = COALESCE(MaNhanVien, ?) 
-            WHERE MaLichHen = ? AND TrangThai = 'Đã xác nhận'
-        ");
-        $stmtUpd->execute([$maNV, $maLH]);
-        if ($stmtUpd->rowCount() > 0) {
-            $success = "Lịch hẹn {$maCode} đã chuyển sang trạng thái Đang thực hiện!";
+        if ($curLH['TrangThai'] !== 'Đã xác nhận') {
+            $error = "Không thể bắt đầu lịch hẹn {$maCode} (trạng thái hiện tại: {$curLH['TrangThai']}).";
+        } else {
+            $maAssign = !empty($curLH['MaNhanVien']) ? (int)$curLH['MaNhanVien'] : $maNV;
+            $stmtBusy = $conn->prepare("
+                SELECT MaLichHen FROM LichHen
+                WHERE MaNhanVien = ?
+                  AND MaLichHen != ?
+                  AND TrangThai = 'Đang thực hiện'
+                  AND (ThoiGianBD < ? AND ThoiGianKT > ?)
+                LIMIT 1
+            ");
+            $stmtBusy->execute([$maAssign, $maLH, $curLH['ThoiGianKT'], $curLH['ThoiGianBD']]);
+            $busyRow = $stmtBusy->fetch(PDO::FETCH_ASSOC);
+
+            if ($busyRow) {
+                $busyCode = 'LH' . str_pad((int)$busyRow['MaLichHen'], 3, '0', STR_PAD_LEFT);
+                $error = "Không thể bắt đầu {$maCode}: nhân viên phụ trách đang thực hiện lịch {$busyCode} trùng khung giờ!";
+            } else {
+                $stmtUpd = $conn->prepare("
+                    UPDATE LichHen
+                    SET TrangThai = 'Đang thực hiện', MaNhanVien = COALESCE(MaNhanVien, ?)
+                    WHERE MaLichHen = ? AND TrangThai = 'Đã xác nhận'
+                ");
+                $stmtUpd->execute([$maNV, $maLH]);
+                if ($stmtUpd->rowCount() > 0) {
+                    $success = "Lịch hẹn {$maCode} đã chuyển sang trạng thái Đang thực hiện!";
+                } else {
+                    $error = "Không thể bắt đầu lịch hẹn {$maCode} ở trạng thái hiện tại!";
+                }
+            }
         }
     } elseif ($action === 'hoan_thanh') {
         $stmtUpd = $conn->prepare("
-            UPDATE LichHen 
-            SET TrangThai = 'Hoàn thành' 
+            UPDATE LichHen
+            SET TrangThai = 'Hoàn thành', MaNhanVien = COALESCE(MaNhanVien, ?)
             WHERE MaLichHen = ? AND TrangThai = 'Đang thực hiện'
         ");
-        $stmtUpd->execute([$maLH]);
+        $stmtUpd->execute([$maNV, $maLH]);
         if ($stmtUpd->rowCount() > 0) {
             $success = "Đã hoàn thành dịch vụ cho lịch hẹn {$maCode}!";
+        } else {
+            $error = "Không thể hoàn thành lịch hẹn {$maCode} ở trạng thái hiện tại!";
         }
     } elseif ($action === 'huy_lich') {
         $stmtUpd = $conn->prepare("
-            UPDATE LichHen 
-            SET TrangThai = 'Đã hủy' 
+            UPDATE LichHen
+            SET TrangThai = 'Đã hủy'
             WHERE MaLichHen = ? AND TrangThai IN ('Chờ xác nhận', 'Đã xác nhận')
         ");
         $stmtUpd->execute([$maLH]);
@@ -69,23 +130,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ma_lich_hen'], $_POST
 }
 
 // 2. THỐNG KÊ 4 THẺ TỔNG QUAN
-$soHomNay = (int)$conn->query("
-    SELECT COUNT(*) FROM LichHen 
-    WHERE DATE(ThoiGianBD) = CURDATE() AND TrangThai != 'Đã hủy'
-")->fetchColumn();
+$stmtToday = $conn->prepare("
+    SELECT COUNT(*) FROM LichHen
+    WHERE DATE(ThoiGianBD) = ? AND TrangThai != 'Đã hủy'
+");
+$stmtToday->execute([$today]);
+$soHomNay = (int)$stmtToday->fetchColumn();
 
 $soChoXacNhan = (int)$conn->query("
-    SELECT COUNT(*) FROM LichHen 
+    SELECT COUNT(*) FROM LichHen
     WHERE TrangThai = 'Chờ xác nhận'
 ")->fetchColumn();
 
 $soDangThucHien = (int)$conn->query("
-    SELECT COUNT(*) FROM LichHen 
+    SELECT COUNT(*) FROM LichHen
     WHERE TrangThai = 'Đang thực hiện'
 ")->fetchColumn();
 
 $soHoanThanh = (int)$conn->query("
-    SELECT COUNT(*) FROM LichHen 
+    SELECT COUNT(*) FROM LichHen
     WHERE TrangThai = 'Hoàn thành'
 ")->fetchColumn();
 
@@ -108,7 +171,8 @@ $sql = "
 $params = [];
 
 if ($filter === 'homnay') {
-    $sql .= " AND DATE(lh.ThoiGianBD) = CURDATE()";
+    $sql .= " AND DATE(lh.ThoiGianBD) = ? AND lh.TrangThai != 'Đã hủy'";
+    $params[] = $today;
 } elseif ($filter === 'choxacnhan') {
     $sql .= " AND lh.TrangThai = 'Chờ xác nhận'";
 } elseif ($filter === 'daxacnhan') {
@@ -117,32 +181,35 @@ if ($filter === 'homnay') {
     $sql .= " AND lh.TrangThai = 'Đang thực hiện'";
 } elseif ($filter === 'hoanthanh') {
     $sql .= " AND lh.TrangThai = 'Hoàn thành'";
+} elseif ($filter === 'dahuy') {
+    $sql .= " AND lh.TrangThai = 'Đã hủy'";
 }
 
 if ($keyword !== '') {
     $sql .= " AND (tc.TenThuCung LIKE ? OR kh.HoTen LIKE ? OR tk.SDT LIKE ? OR dv.TenDichVu LIKE ?)";
     $like = '%' . $keyword . '%';
-    $params = [$like, $like, $like, $like];
+    array_push($params, $like, $like, $like, $like);
 }
 
 $sql .= " ORDER BY lh.ThoiGianBD DESC, lh.MaLichHen DESC";
 
 $stmtList = $conn->prepare($sql);
 $stmtList->execute($params);
-$dsLichHen = $stmtList->fetchAll();
+$dsLichHen = $stmtList->fetchAll(PDO::FETCH_ASSOC);
 
 function getStatusBadgeClass($status) {
     switch ($status) {
-        case 'Chờ xác nhận': return 'st-pending';
-        case 'Đã xác nhận': return 'st-confirmed';
+        case 'Chờ xác nhận':   return 'st-pending';
+        case 'Đã xác nhận':    return 'st-confirmed';
         case 'Đang thực hiện': return 'st-progress';
-        case 'Hoàn thành': return 'st-done';
-        case 'Đã hủy': return 'st-cancelled';
-        default: return '';
+        case 'Hoàn thành':     return 'st-done';
+        case 'Đã hủy':         return 'st-cancelled';
+        default:               return '';
     }
 }
 
-$queryKeep = 'loc=' . urlencode($filter) . ($keyword !== '' ? '&q=' . urlencode($keyword) : '');
+$queryKeep    = 'loc=' . urlencode($filter) . ($keyword !== '' ? '&q=' . urlencode($keyword) : '');
+$queryKeepEsc = htmlspecialchars($queryKeep, ENT_QUOTES, 'UTF-8');
 ?>
 <!DOCTYPE html>
 <html lang="vi">
@@ -268,7 +335,7 @@ $queryKeep = 'loc=' . urlencode($filter) . ($keyword !== '' ? '&q=' . urlencode(
         .main-content {
             flex: 1;
             padding: 36px 44px;
-            max-width: 1250px;
+            max-width: 1280px;
         }
 
         .top-bar {
@@ -392,6 +459,7 @@ $queryKeep = 'loc=' . urlencode($filter) . ($keyword !== '' ? '&q=' . urlencode(
             color: #4f5e53;
             border: 1px solid #e6e4dd;
             transition: all 0.2s;
+            white-space: nowrap;
         }
 
         .filter-tab:hover {
@@ -408,6 +476,7 @@ $queryKeep = 'loc=' . urlencode($filter) . ($keyword !== '' ? '&q=' . urlencode(
             display: flex;
             align-items: center;
             gap: 8px;
+            flex-wrap: wrap;
         }
 
         .search-form input {
@@ -417,7 +486,7 @@ $queryKeep = 'loc=' . urlencode($filter) . ($keyword !== '' ? '&q=' . urlencode(
             font-size: 13.5px;
             background-color: #ffffff;
             color: #243429;
-            width: 240px;
+            width: 230px;
             outline: none;
         }
 
@@ -440,6 +509,21 @@ $queryKeep = 'loc=' . urlencode($filter) . ($keyword !== '' ? '&q=' . urlencode(
             background-color: #445946;
         }
 
+        .btn-clear {
+            text-decoration: none;
+            background-color: #ffffff;
+            color: #4f5e53;
+            border: 1px solid #dce3d9;
+            padding: 8px 12px;
+            border-radius: 8px;
+            font-size: 13px;
+            font-weight: 600;
+        }
+
+        .btn-clear:hover {
+            background-color: #eef3eb;
+        }
+
         /* ================= KHUNG BẢNG DANH SÁCH LỊCH HẸN ================= */
         .table-card {
             background-color: #ffffff;
@@ -452,7 +536,7 @@ $queryKeep = 'loc=' . urlencode($filter) . ($keyword !== '' ? '&q=' . urlencode(
         .table-header,
         .table-row {
             display: grid;
-            grid-template-columns: 120px 1.15fr 1.25fr 1.2fr 1fr 1.05fr 205px;
+            grid-template-columns: 128px 1fr 1.25fr 1.15fr 0.95fr 126px 175px;
             align-items: center;
             gap: 12px;
             padding: 14px 18px;
@@ -483,6 +567,16 @@ $queryKeep = 'loc=' . urlencode($filter) . ($keyword !== '' ? '&q=' . urlencode(
             background-color: #fcfbf8;
         }
 
+        .table-row.is-cancelled {
+            background-color: #faf9f7;
+            opacity: 0.72;
+        }
+
+        .table-row.is-cancelled .col-service {
+            text-decoration: line-through;
+            color: #6b786e;
+        }
+
         .col-datetime {
             font-weight: 800;
             color: #243429;
@@ -494,6 +588,15 @@ $queryKeep = 'loc=' . urlencode($filter) . ($keyword !== '' ? '&q=' . urlencode(
             font-size: 12px;
             font-weight: 500;
             color: #77857a;
+        }
+
+        .col-code {
+            display: block;
+            font-size: 11.5px;
+            font-weight: 600;
+            color: #77857a;
+            letter-spacing: 0.3px;
+            margin-top: 2px;
         }
 
         .col-pet strong {
@@ -517,21 +620,32 @@ $queryKeep = 'loc=' . urlencode($filter) . ($keyword !== '' ? '&q=' . urlencode(
 
         /* NHÃN TRẠNG THÁI */
         .status-label {
+            display: inline-block;
             font-weight: 700;
-            font-size: 13px;
+            font-size: 12px;
+            padding: 4px 10px;
+            border-radius: 999px;
+            white-space: nowrap;
         }
 
-        .st-pending { color: #a16207; }
-        .st-confirmed { color: #2f6b3c; }
-        .st-progress { color: #1d4ed8; }
-        .st-done { color: #5b6b5f; }
-        .st-cancelled { color: #b91c1c; }
+        .st-pending   { background-color: #fef3c7; color: #92400e; }
+        .st-confirmed { background-color: #e6f4ea; color: #2f6b3c; }
+        .st-progress  { background-color: #e8f0fe; color: #1d4ed8; }
+        .st-done      { background-color: #edf2eb; color: #4f5e53; }
+        .st-cancelled { background-color: #fde8e8; color: #b91c1c; }
 
         /* CỘT THAO TÁC */
         .actions-wrap {
             display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 6px;
+        }
+
+        .action-buttons {
+            display: flex;
             align-items: center;
-            gap: 8px;
+            gap: 6px;
             flex-wrap: wrap;
         }
 
@@ -570,11 +684,10 @@ $queryKeep = 'loc=' . urlencode($filter) . ($keyword !== '' ? '&q=' . urlencode(
         }
 
         .link-profile {
-            font-size: 13px;
+            font-size: 12.5px;
             font-weight: 700;
             color: #364f3c;
             text-decoration: none;
-            margin-left: auto;
         }
 
         .link-profile:hover {
@@ -695,12 +808,16 @@ $queryKeep = 'loc=' . urlencode($filter) . ($keyword !== '' ? '&q=' . urlencode(
                 <a href="nhanvien_lichhen.php?loc=daxacnhan" class="filter-tab <?= $filter === 'daxacnhan' ? 'active' : '' ?>">Đã xác nhận</a>
                 <a href="nhanvien_lichhen.php?loc=dangthuchien" class="filter-tab <?= $filter === 'dangthuchien' ? 'active' : '' ?>">Đang thực hiện</a>
                 <a href="nhanvien_lichhen.php?loc=hoanthanh" class="filter-tab <?= $filter === 'hoanthanh' ? 'active' : '' ?>">Hoàn thành</a>
+                <a href="nhanvien_lichhen.php?loc=dahuy" class="filter-tab <?= $filter === 'dahuy' ? 'active' : '' ?>">Đã hủy</a>
             </div>
 
             <form method="GET" action="nhanvien_lichhen.php" class="search-form">
-                <input type="hidden" name="loc" value="<?= htmlspecialchars($filter) ?>">
-                <input type="text" name="q" placeholder="Tìm bé cưng, chủ nuôi, SĐT..." value="<?= htmlspecialchars($keyword) ?>">
+                <input type="hidden" name="loc" value="<?= htmlspecialchars($filter, ENT_QUOTES, 'UTF-8') ?>">
+                <input type="text" name="q" placeholder="Tìm bé cưng, chủ nuôi, SĐT..." value="<?= htmlspecialchars($keyword, ENT_QUOTES, 'UTF-8') ?>">
                 <button type="submit" class="btn-search">Tìm</button>
+                <?php if ($keyword !== ''): ?>
+                    <a href="nhanvien_lichhen.php?loc=<?= htmlspecialchars(urlencode($filter), ENT_QUOTES, 'UTF-8') ?>" class="btn-clear">Xóa lọc</a>
+                <?php endif; ?>
             </form>
         </div>
 
@@ -719,14 +836,19 @@ $queryKeep = 'loc=' . urlencode($filter) . ($keyword !== '' ? '&q=' . urlencode(
             <?php if (count($dsLichHen) > 0): ?>
                 <?php foreach ($dsLichHen as $row): ?>
                     <?php
-                        $gioHen  = date('H:i', strtotime($row['ThoiGianBD']));
-                        $ngayHen = date('d/m/Y', strtotime($row['ThoiGianBD']));
-                        $status  = $row['TrangThai'];
+                        $gioBD       = date('H:i', strtotime($row['ThoiGianBD']));
+                        $gioKT       = !empty($row['ThoiGianKT']) ? date('H:i', strtotime($row['ThoiGianKT'])) : '';
+                        $gioHienThi  = ($gioKT !== '') ? ($gioBD . ' – ' . $gioKT) : $gioBD;
+                        $ngayHen     = date('d/m/Y', strtotime($row['ThoiGianBD']));
+                        $maCodeRow   = 'LH' . str_pad((int)$row['MaLichHen'], 3, '0', STR_PAD_LEFT);
+                        $status      = $row['TrangThai'];
+                        $isCancelled = ($status === 'Đã hủy');
                     ?>
-                    <div class="table-row">
+                    <div class="table-row <?= $isCancelled ? 'is-cancelled' : '' ?>">
                         <div class="col-datetime">
-                            <?= $gioHen ?>
+                            <?= $gioHienThi ?>
                             <small><?= $ngayHen ?></small>
+                            <span class="col-code"><?= $maCodeRow ?></span>
                         </div>
 
                         <div class="col-pet">
@@ -734,7 +856,7 @@ $queryKeep = 'loc=' . urlencode($filter) . ($keyword !== '' ? '&q=' . urlencode(
                             <small><?= htmlspecialchars($row['Loai']) ?></small>
                         </div>
 
-                        <div><?= htmlspecialchars($row['TenDichVu']) ?></div>
+                        <div class="col-service"><?= htmlspecialchars($row['TenDichVu']) ?></div>
 
                         <div class="col-owner">
                             <?= htmlspecialchars($row['TenChuNuoi']) ?>
@@ -756,39 +878,43 @@ $queryKeep = 'loc=' . urlencode($filter) . ($keyword !== '' ? '&q=' . urlencode(
                         </div>
 
                         <div class="actions-wrap">
-                            <?php if ($status === 'Chờ xác nhận'): ?>
-                                <form method="POST" action="nhanvien_lichhen.php?<?= $queryKeep ?>" style="display:inline;">
-                                    <input type="hidden" name="ma_lich_hen" value="<?= $row['MaLichHen'] ?>">
-                                    <input type="hidden" name="action_type" value="xac_nhan">
-                                    <button type="submit" class="btn-action btn-confirm">Xác nhận</button>
-                                </form>
-                                <form method="POST" action="nhanvien_lichhen.php?<?= $queryKeep ?>" style="display:inline;"
-                                      onsubmit="return confirm('Xác nhận hủy lịch hẹn này?');">
-                                    <input type="hidden" name="ma_lich_hen" value="<?= $row['MaLichHen'] ?>">
-                                    <input type="hidden" name="action_type" value="huy_lich">
-                                    <button type="submit" class="btn-action btn-cancel">Hủy</button>
-                                </form>
-                            <?php elseif ($status === 'Đã xác nhận'): ?>
-                                <form method="POST" action="nhanvien_lichhen.php?<?= $queryKeep ?>" style="display:inline;">
-                                    <input type="hidden" name="ma_lich_hen" value="<?= $row['MaLichHen'] ?>">
-                                    <input type="hidden" name="action_type" value="bat_dau">
-                                    <button type="submit" class="btn-action btn-start">Bắt đầu</button>
-                                </form>
-                                <form method="POST" action="nhanvien_lichhen.php?<?= $queryKeep ?>" style="display:inline;"
-                                      onsubmit="return confirm('Xác nhận hủy lịch hẹn này?');">
-                                    <input type="hidden" name="ma_lich_hen" value="<?= $row['MaLichHen'] ?>">
-                                    <input type="hidden" name="action_type" value="huy_lich">
-                                    <button type="submit" class="btn-action btn-cancel">Hủy</button>
-                                </form>
-                            <?php elseif ($status === 'Đang thực hiện'): ?>
-                                <form method="POST" action="nhanvien_lichhen.php?<?= $queryKeep ?>" style="display:inline;">
-                                    <input type="hidden" name="ma_lich_hen" value="<?= $row['MaLichHen'] ?>">
-                                    <input type="hidden" name="action_type" value="hoan_thanh">
-                                    <button type="submit" class="btn-action btn-finish">Hoàn thành</button>
-                                </form>
+                            <?php if ($status === 'Chờ xác nhận' || $status === 'Đã xác nhận' || $status === 'Đang thực hiện'): ?>
+                                <div class="action-buttons">
+                                    <?php if ($status === 'Chờ xác nhận'): ?>
+                                        <form method="POST" action="nhanvien_lichhen.php?<?= $queryKeepEsc ?>" style="display:inline;">
+                                            <input type="hidden" name="ma_lich_hen" value="<?= (int)$row['MaLichHen'] ?>">
+                                            <input type="hidden" name="action_type" value="xac_nhan">
+                                            <button type="submit" class="btn-action btn-confirm">Xác nhận</button>
+                                        </form>
+                                        <form method="POST" action="nhanvien_lichhen.php?<?= $queryKeepEsc ?>" style="display:inline;"
+                                              onsubmit="return confirm('Xác nhận hủy lịch hẹn này?');">
+                                            <input type="hidden" name="ma_lich_hen" value="<?= (int)$row['MaLichHen'] ?>">
+                                            <input type="hidden" name="action_type" value="huy_lich">
+                                            <button type="submit" class="btn-action btn-cancel">Hủy</button>
+                                        </form>
+                                    <?php elseif ($status === 'Đã xác nhận'): ?>
+                                        <form method="POST" action="nhanvien_lichhen.php?<?= $queryKeepEsc ?>" style="display:inline;">
+                                            <input type="hidden" name="ma_lich_hen" value="<?= (int)$row['MaLichHen'] ?>">
+                                            <input type="hidden" name="action_type" value="bat_dau">
+                                            <button type="submit" class="btn-action btn-start">Bắt đầu</button>
+                                        </form>
+                                        <form method="POST" action="nhanvien_lichhen.php?<?= $queryKeepEsc ?>" style="display:inline;"
+                                              onsubmit="return confirm('Xác nhận hủy lịch hẹn này?');">
+                                            <input type="hidden" name="ma_lich_hen" value="<?= (int)$row['MaLichHen'] ?>">
+                                            <input type="hidden" name="action_type" value="huy_lich">
+                                            <button type="submit" class="btn-action btn-cancel">Hủy</button>
+                                        </form>
+                                    <?php elseif ($status === 'Đang thực hiện'): ?>
+                                        <form method="POST" action="nhanvien_lichhen.php?<?= $queryKeepEsc ?>" style="display:inline;">
+                                            <input type="hidden" name="ma_lich_hen" value="<?= (int)$row['MaLichHen'] ?>">
+                                            <input type="hidden" name="action_type" value="hoan_thanh">
+                                            <button type="submit" class="btn-action btn-finish">Hoàn thành</button>
+                                        </form>
+                                    <?php endif; ?>
+                                </div>
                             <?php endif; ?>
 
-                            <a href="nhanvien_thucung.php?pet_id=<?= $row['MaThuCung'] ?>" class="link-profile">
+                            <a href="nhanvien_thucung.php?pet_id=<?= (int)$row['MaThuCung'] ?>" class="link-profile">
                                 Mở hồ sơ →
                             </a>
                         </div>

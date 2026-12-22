@@ -1,5 +1,6 @@
 <?php
 session_start();
+date_default_timezone_set('Asia/Ho_Chi_Minh');
 require_once '../db.php';
 
 // Kiểm tra quyền truy cập Khách hàng
@@ -8,78 +9,81 @@ if (!isset($_SESSION['VaiTro']) || $_SESSION['VaiTro'] !== 'Khách hàng' || emp
     exit;
 }
 
-$maKH = $_SESSION['MaKhachHang'];
-$error = '';
-$success = '';
+$maKH       = (int)$_SESSION['MaKhachHang'];
+$hoTen      = $_SESSION['HoTen'] ?? 'Khách hàng';
+$filterMode = $_GET['trangthai'] ?? 'tatca';
+$error      = '';
 
-// Xác định ID thú cưng đang được chọn để xem & chỉnh sửa trực tiếp
-$selectedPetId = isset($_GET['sua']) ? (int)$_GET['sua'] : (isset($_GET['id']) ? (int)$_GET['id'] : 0);
+// 1. Xử lý hủy lịch hẹn bằng POST (chỉ cho hủy khi còn Chờ xác nhận và trước giờ hẹn >= 2 tiếng)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'huy_lich') {
+    $maHuy = (int)($_POST['ma_lich_hen'] ?? 0);
 
-// 1. XỬ LÝ CẬP NHẬT HỒ SƠ THÚ CƯNG TRỰC TIẾP TRÊN GIAO DIỆN
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'cap_nhat') {
-    $maTC       = (int)$_POST['ma_thu_cung'];
-    $tenThuCung = trim($_POST['ten_thu_cung'] ?? '');
-    $loai       = trim($_POST['loai'] ?? '');
-    $gioiTinh   = $_POST['gioi_tinh'] ?? '';
-    $canNang    = floatval($_POST['can_nang'] ?? 0);
-    $diUng      = trim($_POST['di_ung'] ?? '');
-    $ghiChu     = trim($_POST['ghi_chu'] ?? '');
+    $stmtFind = $conn->prepare("
+        SELECT lh.MaLichHen, lh.ThoiGianBD, lh.TrangThai
+        FROM LichHen lh
+        JOIN ThuCung tc ON lh.MaThuCung = tc.MaThuCung
+        WHERE lh.MaLichHen = ? AND tc.MaKhachHang = ?
+        LIMIT 1
+    ");
+    $stmtFind->execute([$maHuy, $maKH]);
+    $lhCheck = $stmtFind->fetch(PDO::FETCH_ASSOC);
 
-    $selectedPetId = $maTC;
-
-    if ($tenThuCung === '' || $loai === '' || !in_array($gioiTinh, ['Đực', 'Cái'])) {
-        $error = 'Vui lòng nhập đầy đủ Tên thú cưng, Loài/Giống và Giới tính!';
-    } elseif ($canNang <= 0) {
-        $error = 'Cân nặng của thú cưng phải lớn hơn 0 kg!';
+    if (!$lhCheck) {
+        $error = 'Không tìm thấy lịch hẹn hợp lệ của bạn.';
+    } elseif ($lhCheck['TrangThai'] !== 'Chờ xác nhận') {
+        $error = 'Chỉ có thể hủy lịch hẹn khi đang ở trạng thái Chờ xác nhận.';
+    } elseif ((strtotime($lhCheck['ThoiGianBD']) - time()) < 7200) {
+        $error = 'Vui lòng hủy trước giờ hẹn ít nhất 2 tiếng. Bạn có thể liên hệ cửa hàng để được hỗ trợ.';
     } else {
-        $diUngVal  = ($diUng !== '') ? $diUng : null;
-        $ghiChuVal = ($ghiChu !== '') ? $ghiChu : null;
-
-        $stmtUpd = $conn->prepare("
-            UPDATE ThuCung 
-            SET TenThuCung = ?, Loai = ?, GioiTinh = ?, CanNang = ?, DiUng = ?, GhiChu = ?
-            WHERE MaThuCung = ? AND MaKhachHang = ?
+        $stmtCancel = $conn->prepare("
+            UPDATE LichHen lh
+            JOIN ThuCung tc ON lh.MaThuCung = tc.MaThuCung
+            SET lh.TrangThai = 'Đã hủy'
+            WHERE lh.MaLichHen = ?
+              AND tc.MaKhachHang = ?
+              AND lh.TrangThai = 'Chờ xác nhận'
         ");
-        $stmtUpd->execute([$tenThuCung, $loai, $gioiTinh, $canNang, $diUngVal, $ghiChuVal, $maTC, $maKH]);
-        $success = 'Đã cập nhật thông tin hồ sơ của bé ' . htmlspecialchars($tenThuCung) . ' thành công!';
-    }
-}
+        $stmtCancel->execute([$maHuy, $maKH]);
 
-// 2. XỬ LÝ XÓA HỒ SƠ THÚ CƯNG
-if (isset($_GET['xoa'])) {
-    $maTC = (int)$_GET['xoa'];
-    try {
-        $stmtDel = $conn->prepare("DELETE FROM ThuCung WHERE MaThuCung = ? AND MaKhachHang = ?");
-        $stmtDel->execute([$maTC, $maKH]);
-        $success = 'Đã xóa hồ sơ thú cưng khỏi danh sách!';
-        $selectedPetId = 0;
-    } catch (PDOException $e) {
-        $error = 'Không thể xóa hồ sơ này vì thú cưng đã có dữ liệu lịch hẹn trong hệ thống!';
-    }
-}
-
-// 3. LẤY TOÀN BỘ DANH SÁCH THÚ CƯNG CỦA KHÁCH HÀNG
-$stmtAll = $conn->prepare("SELECT * FROM ThuCung WHERE MaKhachHang = ? ORDER BY MaThuCung DESC");
-$stmtAll->execute([$maKH]);
-$dsThuCung = $stmtAll->fetchAll();
-
-// 4. LẤY THÔNG TIN CHI TIẾT 1 BÉ NẾU ĐANG MỞ CHẾ ĐỘ XEM & CHỈNH SỬA
-$petDetail = null;
-if ($selectedPetId > 0) {
-    foreach ($dsThuCung as $item) {
-        if ((int)$item['MaThuCung'] === $selectedPetId) {
-            $petDetail = $item;
-            break;
+        if ($stmtCancel->rowCount() > 0) {
+            header('Location: khachhang_lichhen.php?cancelled=1');
+            exit;
         }
+        $error = 'Lịch hẹn vừa được nhân viên xử lý nên không thể hủy.';
     }
 }
+
+// 2. Truy vấn danh sách lịch hẹn theo bộ lọc
+$whereExtra = "";
+if ($filterMode === 'saptoi') {
+    $whereExtra = " AND lh.TrangThai IN ('Chờ xác nhận', 'Đã xác nhận', 'Đang thực hiện')";
+} elseif ($filterMode === 'hoanthanh') {
+    $whereExtra = " AND lh.TrangThai = 'Hoàn thành'";
+} elseif ($filterMode === 'dahuy') {
+    $whereExtra = " AND lh.TrangThai = 'Đã hủy'";
+}
+
+$sql = "
+    SELECT lh.MaLichHen, lh.ThoiGianBD, lh.ThoiGianKT, lh.TrangThai,
+           tc.TenThuCung, dv.TenDichVu, nv.HoTen AS TenNhanVien
+    FROM LichHen lh
+    JOIN ThuCung tc ON lh.MaThuCung = tc.MaThuCung
+    JOIN DichVu dv ON lh.MaDichVu = dv.MaDichVu
+    LEFT JOIN NhanVien nv ON lh.MaNhanVien = nv.MaNhanVien
+    WHERE tc.MaKhachHang = ? $whereExtra
+    ORDER BY lh.ThoiGianBD DESC
+";
+
+$stmt = $conn->prepare($sql);
+$stmt->execute([$maKH]);
+$dsLichHen = $stmt->fetchAll(PDO::FETCH_ASSOC);
 ?>
 <!DOCTYPE html>
 <html lang="vi">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title><?= $petDetail ? 'Hồ sơ: ' . htmlspecialchars($petDetail['TenThuCung']) : 'Thú cưng của tôi' ?> - Pet Care & Spa</title>
+    <title><?= ($filterMode === 'hoanthanh') ? 'Lịch sử chăm sóc' : 'Lịch hẹn của tôi' ?> - Pet Care & Spa</title>
     <style>
         * {
             box-sizing: border-box;
@@ -99,7 +103,6 @@ if ($selectedPetId > 0) {
             min-height: 100vh;
         }
 
-        /* ================= SIDEBAR TRÁI ================= */
         .sidebar {
             width: 250px;
             background-color: #283b2e;
@@ -194,103 +197,53 @@ if ($selectedPetId > 0) {
             color: #f5a3a3;
         }
 
-        /* ================= NỘI DUNG CHÍNH ================= */
         .main-content {
             flex: 1;
             padding: 36px 44px;
-            max-width: 1200px;
+            max-width: 1220px;
         }
 
-        .page-header {
+        .top-bar {
             display: flex;
-            align-items: center;
+            align-items: flex-start;
             justify-content: space-between;
             gap: 16px;
             margin-bottom: 24px;
             flex-wrap: wrap;
         }
 
-        .page-header h1 {
-            font-size: 26px;
+        .top-bar h1 {
+            font-size: 28px;
             font-weight: 800;
             color: #243429;
             margin-bottom: 4px;
         }
 
-        .page-header p {
+        .top-bar p {
             font-size: 14px;
             color: #77857a;
         }
 
-        .header-actions {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-        }
-
-        .btn-primary {
-            background-color: #556e57;
-            color: #ffffff;
-            border: none;
-            text-decoration: none;
-            padding: 11px 22px;
-            border-radius: 8px;
-            font-size: 14px;
-            font-weight: 600;
-            cursor: pointer;
-            display: inline-block;
-            transition: background-color 0.2s;
-        }
-
-        .btn-primary:hover {
-            background-color: #445946;
-        }
-
-        .btn-secondary {
+        .user-pill {
             background-color: #ffffff;
-            color: #243429;
-            border: 1px solid #d5ddd2;
-            text-decoration: none;
+            border: 1px solid #eceae4;
+            border-radius: 10px;
             padding: 10px 18px;
-            border-radius: 8px;
-            font-size: 14px;
+            display: inline-flex;
+            align-items: center;
+            gap: 9px;
+            font-size: 13.5px;
             font-weight: 600;
-            cursor: pointer;
+            color: #36473b;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.02);
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            background-color: #556e57;
+            border-radius: 50%;
             display: inline-block;
-            transition: background-color 0.2s;
-        }
-
-        .btn-secondary:hover {
-            background-color: #f2f5f0;
-        }
-
-        .btn-danger-outline {
-            background-color: #fff5f5;
-            color: #c81e1e;
-            border: 1px solid #f8b4b4;
-            text-decoration: none;
-            padding: 9px 16px;
-            border-radius: 8px;
-            font-size: 13px;
-            font-weight: 600;
-            display: inline-block;
-            text-align: center;
-            transition: background-color 0.2s;
-        }
-
-        .btn-danger-outline:hover {
-            background-color: #fde8e8;
-        }
-
-        /* THÔNG BÁO */
-        .alert-error {
-            background-color: #fde8e8;
-            color: #c81e1e;
-            border: 1px solid #f8b4b4;
-            padding: 12px 16px;
-            border-radius: 8px;
-            font-size: 14px;
-            margin-bottom: 20px;
         }
 
         .alert-success {
@@ -300,346 +253,299 @@ if ($selectedPetId > 0) {
             padding: 12px 16px;
             border-radius: 8px;
             font-size: 14px;
-            margin-bottom: 20px;
+            margin-bottom: 18px;
         }
 
-        /* THANH CHUYỂN NHANH GIỮA CÁC BÉ (KHI CÓ NHIỀU THÚ CƯNG) */
-        .pet-switcher {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            margin-bottom: 22px;
-            flex-wrap: wrap;
+        .alert-error {
+            background-color: #fde8e8;
+            color: #c81e1e;
+            border: 1px solid #f8b4b4;
+            padding: 12px 16px;
+            border-radius: 8px;
+            font-size: 14px;
+            margin-bottom: 18px;
         }
 
-        .pet-switcher-label {
-            font-size: 13px;
-            font-weight: 700;
-            color: #6b786e;
-        }
-
-        .pet-pill {
-            text-decoration: none;
-            padding: 7px 15px;
-            border-radius: 20px;
-            font-size: 13.5px;
-            font-weight: 600;
+        .info-banner-card {
             background-color: #ffffff;
-            color: #243429;
-            border: 1px solid #dce3d9;
-            transition: all 0.2s;
-        }
-
-        .pet-pill:hover {
-            background-color: #eef3eb;
-        }
-
-        .pet-pill.active {
-            background-color: #283b2e;
-            color: #ffffff;
-            border-color: #283b2e;
-        }
-
-        /* ================= KHUNG XEM & CHỈNH SỬA TRỰC TIẾP ================= */
-        .detail-edit-grid {
-            display: grid;
-            grid-template-columns: 310px 1fr;
-            gap: 24px;
-            align-items: start;
-        }
-
-        /* Cột trái: Thẻ xem thông tin hiện tại */
-        .profile-summary-card {
-            background-color: #ffffff;
-            border-radius: 14px;
-            padding: 26px 24px;
-            border: 1px solid #f0ede6;
-            box-shadow: 0 4px 16px rgba(0, 0, 0, 0.03);
-            display: flex;
-            flex-direction: column;
-            gap: 16px;
-        }
-
-        .summary-avatar {
-            width: 84px;
-            height: 84px;
-            border-radius: 18px;
-            background-color: #e8efe3;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            margin: 0 auto;
-        }
-
-        .summary-avatar svg {
-            width: 40px;
-            height: 40px;
-            fill: #4f5e53;
-        }
-
-        .summary-header {
-            text-align: center;
-        }
-
-        .summary-name {
-            font-size: 22px;
-            font-weight: 800;
-            color: #243429;
-        }
-
-        .summary-sub {
-            font-size: 13.5px;
-            color: #6b786e;
-            margin-top: 4px;
-        }
-
-        .summary-badges {
-            display: flex;
-            justify-content: center;
-            gap: 8px;
-            flex-wrap: wrap;
-        }
-
-        .info-tag {
-            background-color: #f3f6f1;
-            color: #3a4f40;
-            font-size: 12.5px;
-            font-weight: 700;
-            padding: 5px 12px;
-            border-radius: 20px;
-        }
-
-        .summary-box {
-            background-color: #faf7f2;
             border: 1px solid #eceae4;
-            border-radius: 10px;
-            padding: 12px 14px;
-            font-size: 13px;
-            line-height: 1.5;
-            color: #36473b;
-        }
-
-        .summary-box.allergy-warning {
-            background-color: #fffbeb;
-            border-color: #fde68a;
-            color: #92400e;
-        }
-
-        .summary-box strong {
-            display: block;
-            font-size: 12px;
-            text-transform: uppercase;
-            letter-spacing: 0.4px;
-            margin-bottom: 3px;
-        }
-
-        /* Cột phải: Form chỉnh sửa trực tiếp */
-        .edit-form-card {
-            background-color: #ffffff;
             border-radius: 14px;
-            padding: 30px 34px;
-            border: 1px solid #f0ede6;
-            box-shadow: 0 4px 16px rgba(0, 0, 0, 0.03);
+            padding: 24px 28px;
+            margin-bottom: 22px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            flex-wrap: wrap;
         }
 
-        .edit-form-title {
-            font-size: 18px;
+        .info-banner-card h2 {
+            font-size: 17.5px;
             font-weight: 800;
             color: #243429;
             margin-bottom: 4px;
         }
 
-        .edit-form-sub {
+        .info-banner-card p {
             font-size: 13.5px;
             color: #77857a;
-            margin-bottom: 22px;
         }
 
-        .form-grid {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 18px;
-        }
-
-        .form-group {
+        .filter-tabs {
             display: flex;
-            flex-direction: column;
-            gap: 7px;
-        }
-
-        .form-group.full-width {
-            grid-column: 1 / -1;
-        }
-
-        .form-group label {
-            font-size: 13.5px;
-            font-weight: 700;
-            color: #2c3e32;
-        }
-
-        .form-group label span {
-            color: #c81e1e;
-        }
-
-        .form-group input,
-        .form-group select,
-        .form-group textarea {
-            width: 100%;
-            padding: 11px 14px;
-            border: 1.5px solid #dce3d9;
-            border-radius: 8px;
-            font-size: 14.5px;
-            color: #243429;
-            background-color: #fcfcfa;
-            outline: none;
-            transition: border-color 0.2s, background-color 0.2s;
-        }
-
-        .form-group input:focus,
-        .form-group select:focus,
-        .form-group textarea:focus {
-            border-color: #556e57;
-            background-color: #ffffff;
-        }
-
-        .form-actions {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            margin-top: 22px;
-            padding-top: 18px;
-            border-top: 1px solid #f0ede6;
+            gap: 8px;
             flex-wrap: wrap;
         }
 
-        /* ================= DANH SÁCH TẤT CẢ THÚ CƯNG ================= */
-        .pets-list-grid {
-            display: grid;
-            grid-template-columns: repeat(2, 1fr);
-            gap: 20px;
+        .filter-tab {
+            text-decoration: none;
+            font-size: 13px;
+            font-weight: 600;
+            padding: 8px 15px;
+            border-radius: 8px;
+            background-color: #faf7f2;
+            color: #4f5e53;
+            border: 1px solid #e6e4dd;
+            transition: 0.2s;
         }
 
-        .pet-item-card {
-            background-color: #ffffff;
-            border: 1px solid #f0ede6;
-            border-radius: 12px;
-            padding: 22px;
-            box-shadow: 0 3px 12px rgba(0, 0, 0, 0.025);
+        .filter-tab:hover {
+            background-color: #eef3eb;
+        }
+
+        .filter-tab.active {
+            background-color: #556e57;
+            color: #ffffff;
+            border-color: #556e57;
+        }
+
+        .schedule-list {
             display: flex;
             flex-direction: column;
-            justify-content: space-between;
-            gap: 14px;
+            gap: 10px;
+            margin-bottom: 36px;
         }
 
-        .pet-item-top {
-            display: flex;
-            gap: 16px;
+        .schedule-header,
+        .schedule-row {
+            display: grid;
+            grid-template-columns: 95px 1.1fr 1.5fr 1.2fr 1.2fr 1.1fr 140px;
             align-items: center;
+            gap: 12px;
+            padding: 14px 22px;
+            border-radius: 10px;
         }
 
-        .pet-badge-icon {
-            width: 56px;
-            height: 56px;
-            border-radius: 12px;
-            background-color: #e8efe3;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            flex-shrink: 0;
+        .schedule-header {
+            background-color: #e9eee4;
+            font-size: 11.5px;
+            font-weight: 700;
+            letter-spacing: 0.6px;
+            color: #6b786e;
+            text-transform: uppercase;
         }
 
-        .pet-badge-icon svg {
-            width: 28px;
-            height: 28px;
-            fill: #4f5e53;
+        .schedule-row {
+            background-color: #ffffff;
+            border: 1px solid #f0ede6;
+            font-size: 13.5px;
+            color: #2c3e32;
+            transition: box-shadow 0.2s;
         }
 
-        .pet-item-title {
-            font-size: 18.5px;
+        .schedule-row:hover {
+            box-shadow: 0 4px 14px rgba(36, 52, 41, 0.05);
+        }
+
+        .col-code {
             font-weight: 800;
             color: #243429;
         }
 
-        .pet-item-sub {
-            font-size: 13.5px;
-            color: #6b786e;
-            margin-top: 3px;
+        .col-staff.unassigned {
+            color: #8c988f;
+            font-style: italic;
         }
 
-        .pet-item-extra {
+        .status-text {
+            font-weight: 600;
             font-size: 13px;
-            color: #4f5e53;
-            background-color: #faf7f2;
-            padding: 11px 14px;
-            border-radius: 8px;
-            line-height: 1.55;
         }
 
-        .pet-item-actions {
+        .status-confirmed { color: #2f6b3c; }
+        .status-pending   { color: #a16207; }
+        .status-progress  { color: #1d4ed8; }
+        .status-done      { color: #4f5e53; }
+        .status-cancelled { color: #b91c1c; }
+
+        .action-group {
             display: flex;
-            justify-content: space-between;
             align-items: center;
-            gap: 10px;
-            border-top: 1px solid #f0ede6;
-            padding-top: 12px;
+            gap: 8px;
         }
 
-        .btn-edit-sm {
+        .inline-form {
+            display: inline;
+            margin: 0;
+        }
+
+        .btn-detail-sm {
+            text-decoration: none;
+            font-size: 12.5px;
+            font-weight: 600;
+            color: #283b2e;
+            background-color: #e8efe3;
+            padding: 6px 10px;
+            border-radius: 6px;
+        }
+
+        .btn-detail-sm:hover {
+            background-color: #d7e3cf;
+        }
+
+        .btn-cancel-sm {
+            font-size: 12.5px;
+            font-weight: 600;
+            color: #c81e1e;
+            background-color: #fff5f5;
+            border: 1px solid #f8b4b4;
+            padding: 5px 10px;
+            border-radius: 6px;
+            cursor: pointer;
+            line-height: 1.25;
+        }
+
+        .btn-cancel-sm:hover:not(:disabled) {
+            background-color: #fde8e8;
+        }
+
+        .btn-cancel-sm:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+        }
+
+        .change-card {
+            background-color: #ffffff;
+            border: 1px solid #eceae4;
+            border-radius: 14px;
+            padding: 26px 30px;
+        }
+
+        .change-card h3 {
+            font-size: 17.5px;
+            font-weight: 800;
+            color: #243429;
+            margin-bottom: 6px;
+        }
+
+        .change-card p {
+            font-size: 13.5px;
+            color: #77857a;
+            margin-bottom: 20px;
+        }
+
+        .change-actions {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+
+        .btn-primary {
             background-color: #556e57;
             color: #ffffff;
             text-decoration: none;
-            padding: 8px 16px;
-            border-radius: 7px;
-            font-size: 13px;
+            padding: 12px 24px;
+            border-radius: 8px;
+            font-size: 14px;
             font-weight: 600;
-            transition: background-color 0.2s;
+            display: inline-block;
+            border: none;
+            cursor: pointer;
         }
 
-        .btn-edit-sm:hover {
+        .btn-primary:hover {
             background-color: #445946;
         }
 
-        .btn-del-sm {
-            background-color: #fde8e8;
-            color: #c81e1e;
-            text-decoration: none;
-            padding: 8px 14px;
-            border-radius: 7px;
-            font-size: 13px;
+        .btn-outline {
+            background-color: #ffffff;
+            color: #243429;
+            border: 1px solid #d5ddd2;
+            padding: 12px 22px;
+            border-radius: 8px;
+            font-size: 14px;
             font-weight: 600;
+            cursor: pointer;
         }
 
-        .btn-del-sm:hover {
-            background-color: #fbd5d5;
+        .btn-outline:hover {
+            background-color: #f3f6f1;
         }
 
-        .empty-state-card {
+        .modal-backdrop {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background-color: rgba(24, 34, 27, 0.45);
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+            z-index: 200;
+        }
+
+        .modal-backdrop.open {
+            display: flex;
+        }
+
+        .modal-box {
+            background-color: #ffffff;
+            border-radius: 14px;
+            max-width: 480px;
+            width: 100%;
+            padding: 28px 30px;
+            box-shadow: 0 14px 34px rgba(0, 0, 0, 0.18);
+        }
+
+        .modal-box h3 {
+            font-size: 19px;
+            font-weight: 800;
+            color: #243429;
+            margin-bottom: 12px;
+        }
+
+        .modal-box ul {
+            padding-left: 18px;
+            color: #4f5e53;
+            font-size: 14px;
+            line-height: 1.65;
+            margin-bottom: 22px;
+        }
+
+        .empty-row {
             background-color: #ffffff;
             border: 1px dashed #d3dcd0;
-            border-radius: 12px;
-            padding: 40px 24px;
+            border-radius: 10px;
+            padding: 32px 20px;
             text-align: center;
+            color: #6b786e;
+            font-size: 14px;
         }
 
-        @media (max-width: 960px) {
-            .layout {
-                flex-direction: column;
-            }
-            .sidebar {
-                width: 100%;
-            }
-            .detail-edit-grid,
-            .pets-list-grid,
-            .form-grid {
-                grid-template-columns: 1fr;
-            }
+        @media (max-width: 1024px) {
+            .schedule-header { display: none; }
+            .schedule-row { grid-template-columns: 1fr 1fr; gap: 8px; }
+        }
+
+        @media (max-width: 820px) {
+            .layout { flex-direction: column; }
+            .sidebar { width: 100%; }
         }
     </style>
 </head>
 <body>
 
 <div class="layout">
-    <!-- SIDEBAR TRÁI -->
     <aside class="sidebar">
         <div>
             <div class="sidebar-brand">
@@ -651,222 +557,144 @@ if ($selectedPetId > 0) {
 
             <ul class="sidebar-menu">
                 <li><a href="KH_tongquan.php">Tổng quan</a></li>
-                <li><a href="KH_xemHS.php" class="active">Thú cưng của tôi</a></li>
+                <li><a href="KH_xemHS.php">Thú cưng của tôi</a></li>
                 <li><a href="khachhang_datlich.php">Đặt lịch dịch vụ</a></li>
-                <li><a href="khachhang_lichhen.php">Lịch hẹn của tôi</a></li>
-                <li><a href="khachhang_lichhen.php?trangthai=hoanthanh">Lịch sử chăm sóc</a></li>
+                <li><a href="khachhang_lichhen.php" class="<?= ($filterMode !== 'hoanthanh') ? 'active' : '' ?>">Lịch hẹn của tôi</a></li>
+                <li><a href="khachhang_lichhen.php?trangthai=hoanthanh" class="<?= ($filterMode === 'hoanthanh') ? 'active' : '' ?>">Lịch sử chăm sóc</a></li>
                 <li><a href="khachhang_hoso.php">Thông tin cá nhân</a></li>
             </ul>
         </div>
 
         <div class="sidebar-bottom">
-            <a href="trangChu.php">← Trang chủ</a>
+            <a href="trangChu.php">Trang chủ</a>
             <a href="dangXuat.php" class="logout-link">Đăng xuất</a>
         </div>
     </aside>
 
-    <!-- NỘI DUNG CHÍNH -->
     <main class="main-content">
-        <?php if ($petDetail): ?>
-            <!-- ================= CHẾ ĐỘ XEM & CHỈNH SỬA TRỰC TIẾP 1 HỒ SƠ ================= -->
-            <div class="page-header">
-                <div>
-                    <h1>Hồ sơ thú cưng: <?= htmlspecialchars($petDetail['TenThuCung']) ?></h1>
-                    <p>Xem thông tin chi tiết và chỉnh sửa trực tiếp bên dưới.</p>
-                </div>
-                <div class="header-actions">
-                    <a href="KH_tongquan.php" class="btn-secondary">Quay lại</a>
-                    <?php if (count($dsThuCung) > 1): ?>
-                        <a href="KH_xemHS.php" class="btn-secondary">Danh sách tất cả (<?= count($dsThuCung) ?>)</a>
-                    <?php endif; ?>
-                    <a href="KH_taoHoSo.php" class="btn-primary">+ Thêm thú cưng</a>
-                </div>
+        <div class="top-bar">
+            <div>
+                <h1><?= ($filterMode === 'hoanthanh') ? 'Lịch sử chăm sóc' : 'Lịch hẹn của tôi' ?></h1>
+                <p>Theo dõi và quản lý toàn bộ lịch hẹn chăm sóc thú cưng của bạn.</p>
             </div>
-
-            <?php if (!empty($error)): ?>
-                <div class="alert-error"><?= htmlspecialchars($error) ?></div>
-            <?php endif; ?>
-
-            <?php if (!empty($success)): ?>
-                <div class="alert-success"><?= $success ?></div>
-            <?php endif; ?>
-
-            <?php if (count($dsThuCung) > 1): ?>
-                <div class="pet-switcher">
-                    <span class="pet-switcher-label">Chọn nhanh hồ sơ:</span>
-                    <?php foreach ($dsThuCung as $p): ?>
-                        <a href="KH_xemHS.php?sua=<?= $p['MaThuCung'] ?>"
-                           class="pet-pill <?= ((int)$p['MaThuCung'] === (int)$petDetail['MaThuCung']) ? 'active' : '' ?>">
-                            <?= htmlspecialchars($p['TenThuCung']) ?>
-                        </a>
-                    <?php endforeach; ?>
-                </div>
-            <?php endif; ?>
-
-            <div class="detail-edit-grid">
-                <!-- Cột trái: Thẻ hiển thị thông tin hiện tại -->
-                <div class="profile-summary-card">
-                    <div class="summary-avatar">
-                        <svg viewBox="0 0 512 512">
-                            <path d="M256 224c-79.41 0-192 122.76-192 200.25 0 34.9 26.81 55.75 71.74 55.75 48.84 0 81.09-25.08 120.26-25.08 39.51 0 71.85 25.08 120.26 25.08 44.93 0 71.74-20.85 71.74-55.75C448 346.76 335.41 224 256 224zm-147.28-12.61c-10.4-34.65-42.44-57.09-71.56-50.13-29.12 6.96-44.29 40.69-33.89 75.34 10.4 34.65 42.44 57.09 71.56 50.13 29.12-6.96 44.29-40.69 33.89-75.34zm84.72-20.78c30.94-8.14 46.42-49.94 34.58-93.36s-46.52-72.01-77.46-63.87-46.42 49.94-34.58 93.36c11.84 43.42 46.53 72.02 77.46 63.87zm281.39-29.34c-29.12-6.96-61.15 15.48-71.56 50.13-10.4 34.65 4.77 68.38 33.89 75.34 29.12 6.96 61.15-15.48 71.56-50.13 10.4-34.65-4.77-68.38-33.89-75.34zm-156.27 29.34c30.94 8.14 65.62-20.45 77.46-63.87 11.84-43.42-3.64-85.21-34.58-93.36s-65.62 20.45-77.46 63.87c-11.84 43.42 3.64 85.22 34.58 93.36z"/>
-                        </svg>
-                    </div>
-
-                    <div class="summary-header">
-                        <div class="summary-name"><?= htmlspecialchars($petDetail['TenThuCung']) ?></div>
-                        <div class="summary-sub"><?= htmlspecialchars($petDetail['Loai']) ?></div>
-                    </div>
-
-                    <div class="summary-badges">
-                        <span class="info-tag">Giới tính: <?= htmlspecialchars($petDetail['GioiTinh']) ?></span>
-                        <span class="info-tag"><?= number_format($petDetail['CanNang'], 1) ?> kg</span>
-                    </div>
-
-                    <div class="summary-box <?= !empty($petDetail['DiUng']) ? 'allergy-warning' : '' ?>">
-                        <strong>Tiền sử dị ứng</strong>
-                        <?= !empty($petDetail['DiUng']) ? htmlspecialchars($petDetail['DiUng']) : 'Chưa ghi nhận dị ứng' ?>
-                    </div>
-
-                    <div class="summary-box">
-                        <strong>Ghi chú chăm sóc</strong>
-                        <?= !empty($petDetail['GhiChu']) ? htmlspecialchars($petDetail['GhiChu']) : 'Không có ghi chú đặc biệt' ?>
-                    </div>
-
-                    <a href="KH_xemHS.php?xoa=<?= $petDetail['MaThuCung'] ?>"
-                       class="btn-danger-outline"
-                       onclick="return confirm('Bạn chắc chắn muốn xóa hồ sơ của bé <?= htmlspecialchars($petDetail['TenThuCung']) ?>?')">
-                        Xóa hồ sơ thú cưng
-                    </a>
-                </div>
-
-                <!-- Cột phải: Form chỉnh sửa & lưu trực tiếp -->
-                <div class="edit-form-card">
-                    <div class="edit-form-title">Chỉnh sửa thông tin hồ sơ</div>
-                    <div class="edit-form-sub">Thay đổi các thông tin bên dưới và nhấn "Lưu thay đổi" để cập nhật ngay.</div>
-
-                    <form method="POST" action="KH_xemHS.php?sua=<?= $petDetail['MaThuCung'] ?>">
-                        <input type="hidden" name="action" value="cap_nhat">
-                        <input type="hidden" name="ma_thu_cung" value="<?= $petDetail['MaThuCung'] ?>">
-
-                        <div class="form-grid">
-                            <div class="form-group">
-                                <label>Tên thú cưng <span>*</span></label>
-                                <input type="text" name="ten_thu_cung"
-                                       value="<?= htmlspecialchars($petDetail['TenThuCung']) ?>" required>
-                            </div>
-
-                            <div class="form-group">
-                                <label>Loài / Giống <span>*</span></label>
-                                <input type="text" name="loai"
-                                       value="<?= htmlspecialchars($petDetail['Loai']) ?>" required>
-                            </div>
-
-                            <div class="form-group">
-                                <label>Giới tính <span>*</span></label>
-                                <select name="gioi_tinh" required>
-                                    <option value="Đực" <?= $petDetail['GioiTinh'] === 'Đực' ? 'selected' : '' ?>>Đực</option>
-                                    <option value="Cái" <?= $petDetail['GioiTinh'] === 'Cái' ? 'selected' : '' ?>>Cái</option>
-                                </select>
-                            </div>
-
-                            <div class="form-group">
-                                <label>Cân nặng (kg) <span>*</span></label>
-                                <input type="number" step="0.1" min="0.1" name="can_nang"
-                                       value="<?= $petDetail['CanNang'] ?>" required>
-                            </div>
-
-                            <div class="form-group full-width">
-                                <label>Tiền sử dị ứng</label>
-                                <input type="text" name="di_ung"
-                                       placeholder="Ví dụ: Dị ứng sữa tắm hương bạc hà..."
-                                       value="<?= htmlspecialchars($petDetail['DiUng'] ?? '') ?>">
-                            </div>
-
-                            <div class="form-group full-width">
-                                <label>Ghi chú chăm sóc đặc biệt</label>
-                                <textarea name="ghi_chu" rows="3"
-                                          placeholder="Ví dụ: Bé hơi nhát, cần sấy nhẹ..."><?= htmlspecialchars($petDetail['GhiChu'] ?? '') ?></textarea>
-                            </div>
-                        </div>
-
-                        <div class="form-actions">
-                            <button type="submit" class="btn-primary">Lưu thay đổi</button>
-                            <a href="khachhang_datlich.php?pet_id=<?= $petDetail['MaThuCung'] ?>" class="btn-secondary">
-                                Đặt lịch cho bé này →
-                            </a>
-                        </div>
-                    </form>
-                </div>
+            <div class="user-pill">
+                <span class="status-dot"></span>
+                <?= htmlspecialchars($hoTen) ?>
             </div>
+        </div>
 
-        <?php else: ?>
-            <!-- ================= CHẾ ĐỘ XEM DANH SÁCH TẤT CẢ THÚ CƯNG ================= -->
-            <div class="page-header">
-                <div>
-                    <h1>Thú cưng của tôi (<?= count($dsThuCung) ?> bé)</h1>
-                    <p>Chọn "Xem & Sửa hồ sơ" trên từng thẻ để xem chi tiết hoặc cập nhật thông tin.</p>
-                </div>
-                <a href="KH_taoHoSo.php" class="btn-primary">
-                    <?= count($dsThuCung) === 0 ? '+ Tạo hồ sơ thú cưng' : '+ Thêm thú cưng' ?>
-                </a>
-            </div>
-
-            <?php if (!empty($error)): ?>
-                <div class="alert-error"><?= htmlspecialchars($error) ?></div>
-            <?php endif; ?>
-
-            <?php if (!empty($success)): ?>
-                <div class="alert-success"><?= $success ?></div>
-            <?php endif; ?>
-
-            <?php if (count($dsThuCung) > 0): ?>
-                <div class="pets-list-grid">
-                    <?php foreach ($dsThuCung as $pet): ?>
-                        <div class="pet-item-card">
-                            <div>
-                                <div class="pet-item-top">
-                                    <div class="pet-badge-icon">
-                                        <svg viewBox="0 0 512 512">
-                                            <path d="M256 224c-79.41 0-192 122.76-192 200.25 0 34.9 26.81 55.75 71.74 55.75 48.84 0 81.09-25.08 120.26-25.08 39.51 0 71.85 25.08 120.26 25.08 44.93 0 71.74-20.85 71.74-55.75C448 346.76 335.41 224 256 224zm-147.28-12.61c-10.4-34.65-42.44-57.09-71.56-50.13-29.12 6.96-44.29 40.69-33.89 75.34 10.4 34.65 42.44 57.09 71.56 50.13 29.12-6.96 44.29-40.69 33.89-75.34zm84.72-20.78c30.94-8.14 46.42-49.94 34.58-93.36s-46.52-72.01-77.46-63.87-46.42 49.94-34.58 93.36c11.84 43.42 46.53 72.02 77.46 63.87zm281.39-29.34c-29.12-6.96-61.15 15.48-71.56 50.13-10.4 34.65 4.77 68.38 33.89 75.34 29.12 6.96 61.15-15.48 71.56-50.13 10.4-34.65-4.77-68.38-33.89-75.34zm-156.27 29.34c30.94 8.14 65.62-20.45 77.46-63.87 11.84-43.42-3.64-85.21-34.58-93.36s-65.62 20.45-77.46 63.87c-11.84 43.42 3.64 85.22 34.58 93.36z"/>
-                                        </svg>
-                                    </div>
-                                    <div>
-                                        <div class="pet-item-title"><?= htmlspecialchars($pet['TenThuCung']) ?></div>
-                                        <div class="pet-item-sub">
-                                            <?= htmlspecialchars($pet['Loai']) ?> ·
-                                            <?= htmlspecialchars($pet['GioiTinh']) ?> ·
-                                            <?= number_format($pet['CanNang'], 1) ?> kg
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <div class="pet-item-extra" style="margin-top: 14px;">
-                                    <div><strong>Dị ứng:</strong> <?= !empty($pet['DiUng']) ? htmlspecialchars($pet['DiUng']) : 'Không có' ?></div>
-                                    <div><strong>Ghi chú:</strong> <?= !empty($pet['GhiChu']) ? htmlspecialchars($pet['GhiChu']) : 'Không có' ?></div>
-                                </div>
-                            </div>
-
-                            <div class="pet-item-actions">
-                                <a href="KH_xemHS.php?sua=<?= $pet['MaThuCung'] ?>" class="btn-edit-sm">
-                                    Xem & Sửa hồ sơ
-                                </a>
-                                <a href="KH_xemHS.php?xoa=<?= $pet['MaThuCung'] ?>"
-                                   class="btn-del-sm"
-                                   onclick="return confirm('Bạn chắc chắn muốn xóa hồ sơ của bé <?= htmlspecialchars($pet['TenThuCung']) ?>?')">
-                                    Xóa
-                                </a>
-                            </div>
-                        </div>
-                    <?php endforeach; ?>
-                </div>
-            <?php else: ?>
-                <div class="empty-state-card">
-                    <p style="color: #6b786e; margin-bottom: 16px;">Bạn chưa có hồ sơ thú cưng nào trong hệ thống.</p>
-                    <a href="KH_taoHoSo.php" class="btn-primary">+ Tạo hồ sơ thú cưng</a>
-                </div>
-            <?php endif; ?>
+        <?php if (!empty($error)): ?>
+            <div class="alert-error"><?= htmlspecialchars($error) ?></div>
         <?php endif; ?>
+
+        <?php if (isset($_GET['booked'])): ?>
+            <div class="alert-success">Đặt lịch hẹn thành công! Nhân viên sẽ sớm xác nhận lịch của bé.</div>
+        <?php endif; ?>
+
+        <?php if (isset($_GET['cancelled'])): ?>
+            <div class="alert-success">Đã hủy lịch hẹn thành công.</div>
+        <?php endif; ?>
+
+        <div class="info-banner-card">
+            <div>
+                <h2>Danh sách lịch hẹn</h2>
+                <p>Lọc nhanh theo trạng thái xử lý của từng cuộc hẹn.</p>
+            </div>
+
+            <div class="filter-tabs">
+                <a href="khachhang_lichhen.php" class="filter-tab <?= ($filterMode === 'tatca') ? 'active' : '' ?>">Tất cả</a>
+                <a href="khachhang_lichhen.php?trangthai=saptoi" class="filter-tab <?= ($filterMode === 'saptoi') ? 'active' : '' ?>">Sắp tới</a>
+                <a href="khachhang_lichhen.php?trangthai=hoanthanh" class="filter-tab <?= ($filterMode === 'hoanthanh') ? 'active' : '' ?>">Hoàn thành</a>
+                <a href="khachhang_lichhen.php?trangthai=dahuy" class="filter-tab <?= ($filterMode === 'dahuy') ? 'active' : '' ?>">Đã hủy</a>
+            </div>
+        </div>
+
+        <div class="schedule-list">
+            <div class="schedule-header">
+                <div>Mã lịch</div>
+                <div>Thú cưng</div>
+                <div>Dịch vụ</div>
+                <div>Thời gian</div>
+                <div>Nhân viên</div>
+                <div>Trạng thái</div>
+                <div>Thao tác</div>
+            </div>
+
+            <?php if (count($dsLichHen) > 0): ?>
+                <?php foreach ($dsLichHen as $lh): ?>
+                    <?php
+                        $statusClass = 'status-pending';
+                        if ($lh['TrangThai'] === 'Đã xác nhận') $statusClass = 'status-confirmed';
+                        elseif ($lh['TrangThai'] === 'Đang thực hiện') $statusClass = 'status-progress';
+                        elseif ($lh['TrangThai'] === 'Hoàn thành') $statusClass = 'status-done';
+                        elseif ($lh['TrangThai'] === 'Đã hủy') $statusClass = 'status-cancelled';
+
+                        $laChoXacNhan = ($lh['TrangThai'] === 'Chờ xác nhận');
+                        $conDu2Tieng  = ((strtotime($lh['ThoiGianBD']) - time()) >= 7200);
+                    ?>
+                    <div class="schedule-row">
+                        <div class="col-code">LH<?= str_pad($lh['MaLichHen'], 3, '0', STR_PAD_LEFT) ?></div>
+                        <div><?= htmlspecialchars($lh['TenThuCung']) ?></div>
+                        <div><?= htmlspecialchars($lh['TenDichVu']) ?></div>
+                        <div><?= date('H:i - d/m/Y', strtotime($lh['ThoiGianBD'])) ?></div>
+                        <div class="col-staff <?= empty($lh['TenNhanVien']) ? 'unassigned' : '' ?>">
+                            <?= !empty($lh['TenNhanVien']) ? htmlspecialchars($lh['TenNhanVien']) : 'Chưa phân công' ?>
+                        </div>
+                        <div>
+                            <span class="status-text <?= $statusClass ?>">
+                                <?= htmlspecialchars($lh['TrangThai']) ?>
+                            </span>
+                        </div>
+                        <div class="action-group">
+                            <a href="KH_chitietLH.php?id=<?= (int)$lh['MaLichHen'] ?>" class="btn-detail-sm">Chi tiết</a>
+                            <?php if ($laChoXacNhan): ?>
+                                <?php if ($conDu2Tieng): ?>
+                                    <form method="POST" action="khachhang_lichhen.php" class="inline-form"
+                                          onsubmit="return confirm('Bạn có chắc chắn muốn hủy lịch hẹn này không?');">
+                                        <input type="hidden" name="action" value="huy_lich">
+                                        <input type="hidden" name="ma_lich_hen" value="<?= (int)$lh['MaLichHen'] ?>">
+                                        <button type="submit" class="btn-cancel-sm">Hủy</button>
+                                    </form>
+                                <?php else: ?>
+                                    <button type="button" class="btn-cancel-sm" disabled
+                                            title="Cần hủy trước giờ hẹn ít nhất 2 tiếng">Hủy</button>
+                                <?php endif; ?>
+                            <?php endif; ?>
+                        </div>
+                    </div>
+                <?php endforeach; ?>
+            <?php else: ?>
+                <div class="empty-row">
+                    Không có lịch hẹn nào trong mục này.
+                </div>
+            <?php endif; ?>
+        </div>
+
+        <div class="change-card">
+            <h3>Cần đặt lịch mới hoặc thay đổi thời gian?</h3>
+            <p>Bạn có thể đặt thêm lịch chăm sóc cho bé hoặc xem quy định hủy lịch của Pet Care & Spa.</p>
+            <div class="change-actions">
+                <a href="khachhang_datlich.php" class="btn-primary">+ Đặt lịch mới</a>
+                <button type="button" class="btn-outline" onclick="document.getElementById('policyModal').classList.add('open')">
+                    Chính sách hủy lịch
+                </button>
+            </div>
+        </div>
     </main>
+</div>
+
+<div class="modal-backdrop" id="policyModal" onclick="if(event.target===this) this.classList.remove('open')">
+    <div class="modal-box">
+        <h3>Chính sách hủy & dời lịch hẹn</h3>
+        <ul>
+            <li>Khách hàng có thể tự hủy lịch trực tuyến khi lịch vẫn ở trạng thái <strong>Chờ xác nhận</strong>.</li>
+            <li>Vui lòng hủy trước giờ hẹn ít nhất <strong>2 tiếng</strong> để cửa hàng sắp xếp lại lịch chăm sóc.</li>
+            <li>Nếu lịch đã được duyệt hoặc muốn đổi khung giờ sát giờ hẹn, vui lòng liên hệ trực tiếp cửa hàng để được hỗ trợ.</li>
+        </ul>
+        <button type="button" class="btn-primary" onclick="document.getElementById('policyModal').classList.remove('open')">
+            Đã hiểu
+        </button>
+    </div>
 </div>
 
 </body>
